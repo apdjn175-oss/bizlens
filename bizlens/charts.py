@@ -77,7 +77,7 @@ def build_monthly_chart(
     if not points:
         return None
 
-    plot_left = 72
+    plot_left = 96
     plot_top = 20
     plot_bottom = 222
     plot_height = plot_bottom - plot_top

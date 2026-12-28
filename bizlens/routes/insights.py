@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask import Blueprint, current_app, render_template, request
 
-from bizlens import get_db
+from bizlens import get_active_currency, get_db
 from bizlens.calculations import analyze_dead_stock
 from bizlens.db import (
     get_default_low_stock_threshold,
@@ -29,11 +29,12 @@ def index():
     sales = list_sales(conn)
     default_low_stock = get_default_low_stock_threshold(conn)
     dead_report = analyze_dead_stock(products, threshold_days=threshold_days)
+    _, active_symbol = get_active_currency(conn)
     alerts = build_insights(
         products,
         sales,
         dead_report,
-        currency_symbol=current_app.config.get("CURRENCY_SYMBOL", "$"),
+        currency_symbol=active_symbol,
         default_low_stock_threshold=default_low_stock,
     )
 

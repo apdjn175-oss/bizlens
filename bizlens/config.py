@@ -17,7 +17,19 @@ MAX_DEAD_STOCK_DAYS = 3650
 LOW_MARGIN_THRESHOLD_PCT = "15.00"
 LOW_STOCK_THRESHOLD = 5
 
-# Currency display symbol (configurable via env var; no external formatting libs)
+# Currency display options (display symbol switch only — no exchange-rate conversion)
+DEFAULT_CURRENCY_CODE = "USD"
+SUPPORTED_CURRENCIES: dict[str, dict[str, str]] = {
+    "INR": {"symbol": "₹", "option_label": "INR (₹)"},
+    "USD": {"symbol": "$", "option_label": "USD ($)"},
+    "EUR": {"symbol": "€", "option_label": "EUR (€)"},
+    "GBP": {"symbol": "£", "option_label": "GBP (£)"},
+    "AED": {"symbol": "AED ", "option_label": "AED (UAE Dirham)"},
+    "JPY": {"symbol": "¥", "option_label": "JPY (¥)"},
+    "CAD": {"symbol": "CA$", "option_label": "CAD (CA$)"},
+    "AUD": {"symbol": "A$", "option_label": "AUD (A$)"},
+    "SGD": {"symbol": "S$", "option_label": "SGD (S$)"},
+}
 CURRENCY_SYMBOL = os.environ.get("BIZLENS_CURRENCY_SYMBOL", "$")
 
 # Security defaults

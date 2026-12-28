@@ -6,7 +6,7 @@ from datetime import date, timedelta
 
 from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
-from bizlens import get_db
+from bizlens import get_active_currency, get_db
 from bizlens.calculations import (
     calculate_sale_metrics,
     calculate_sales_dashboard,
@@ -145,7 +145,7 @@ def dashboard_view():
         filtered_sales = list_sales(conn, start_date=start_date, end_date=end_date)
 
     metrics = calculate_sales_dashboard(filtered_sales, top_n=5)
-    currency_symbol = current_app.config.get("CURRENCY_SYMBOL", "$")
+    _, currency_symbol = get_active_currency(conn)
     chart = build_monthly_chart(metrics.monthly_trend, currency_symbol=currency_symbol)
 
     presets = {

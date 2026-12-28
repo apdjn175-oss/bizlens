@@ -13,8 +13,8 @@ from flask import Flask, abort, current_app, g, render_template, request, sessio
 from werkzeug.exceptions import HTTPException
 
 from bizlens.calculations import format_money
-from bizlens.config import Config
-from bizlens.db import get_connection, init_db
+from bizlens.config import Config, DEFAULT_CURRENCY_CODE, SUPPORTED_CURRENCIES
+from bizlens.db import get_connection, get_currency_code, init_db
 from bizlens.demo_data import DemoDataRefusedError, load_demo_data
 
 
@@ -23,6 +23,24 @@ def get_db() -> sqlite3.Connection:
     if "db" not in g:
         g.db = get_connection(current_app.config["DATABASE_PATH"])
     return g.db
+
+
+def get_active_currency(conn: sqlite3.Connection | None = None) -> tuple[str, str]:
+    """Return (currency_code, display_symbol) for the current app/request.
+
+    Prefers the persisted ``settings.currency_code`` value; if unset, falls back
+    to ``BIZLENS_CURRENCY_SYMBOL`` (matching a supported code when possible) or USD ($).
+    """
+    active_conn = conn or get_db()
+    saved_code = get_currency_code(active_conn)
+    if saved_code is not None:
+        return saved_code, SUPPORTED_CURRENCIES[saved_code]["symbol"]
+
+    configured_symbol = str(current_app.config.get("CURRENCY_SYMBOL", "$"))
+    for code, info in SUPPORTED_CURRENCIES.items():
+        if info["symbol"] == configured_symbol or info["symbol"].strip() == configured_symbol.strip():
+            return code, configured_symbol
+    return DEFAULT_CURRENCY_CODE, configured_symbol
 
 
 def get_csrf_token() -> str:
@@ -81,16 +99,20 @@ def create_app(config_object: type[Config] | None = None, **overrides: Any) -> F
 
     @app.context_processor
     def inject_template_helpers() -> dict[str, Any]:
+        active_code, active_symbol = get_active_currency()
         return {
             "csrf_token": get_csrf_token,
-            "currency_symbol": app.config.get("CURRENCY_SYMBOL", "$"),
+            "currency_symbol": active_symbol.strip(),
+            "active_currency_code": active_code,
+            "supported_currencies": SUPPORTED_CURRENCIES,
         }
 
     @app.template_filter("money")
     def money_filter(value: Decimal | str | int | None) -> str:
         if value is None:
             return "N/A"
-        return format_money(value, symbol=app.config.get("CURRENCY_SYMBOL", "$"))
+        _, active_symbol = get_active_currency()
+        return format_money(value, symbol=active_symbol)
 
     @app.template_filter("pct")
     def pct_filter(value: Decimal | str | int | None) -> str:

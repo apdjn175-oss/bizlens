@@ -71,6 +71,19 @@
       </nav>
 
       <div class="sidebar-footer">
+        <form method="post" action="{{ url_for('dashboard.set_currency') }}" class="currency-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+          <label for="currency-select" class="currency-label">Currency</label>
+          <div class="currency-row">
+            <select id="currency-select" name="currency_code" class="currency-select">
+              {% for code, info in supported_currencies.items() %}
+                <option value="{{ code }}" {% if code == active_currency_code %}selected{% endif %}>{{ info.option_label }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="currency-apply">Save</button>
+          </div>
+        </form>
         <div>Local single-user mode</div>
         <div>100% offline &middot; Zero telemetry</div>
       </div>

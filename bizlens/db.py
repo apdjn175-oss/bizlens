@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bizlens.calculations import round_money
-from bizlens.config import LOW_STOCK_THRESHOLD
+from bizlens.config import DEFAULT_CURRENCY_CODE, LOW_STOCK_THRESHOLD, SUPPORTED_CURRENCIES
 
 LOW_STOCK_SETTING_KEY = "default_low_stock_threshold"
+CURRENCY_SETTING_KEY = "currency_code"
 
 
 class BizLensDBError(Exception):
@@ -361,6 +362,24 @@ def set_default_low_stock_threshold(conn: sqlite3.Connection, threshold: int) ->
     if value < 0:
         raise ValueError("Default low-stock threshold cannot be negative.")
     set_setting(conn, LOW_STOCK_SETTING_KEY, str(value))
+
+
+def get_currency_code(conn: sqlite3.Connection) -> str | None:
+    """Return the persisted display currency code, or None if not explicitly set."""
+    raw = get_setting(conn, CURRENCY_SETTING_KEY)
+    if raw is None:
+        return None
+    normalized = raw.strip().upper()
+    return normalized if normalized in SUPPORTED_CURRENCIES else None
+
+
+def set_currency_code(conn: sqlite3.Connection, code: str) -> str:
+    """Validate and persist the display currency code in the settings table."""
+    normalized = str(code).strip().upper()
+    if normalized not in SUPPORTED_CURRENCIES:
+        raise ValueError(f"Unsupported currency code: {code!r}")
+    set_setting(conn, CURRENCY_SETTING_KEY, normalized)
+    return normalized
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
