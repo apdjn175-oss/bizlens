@@ -105,12 +105,14 @@ def create_app(config_object: type[Config] | None = None, **overrides: Any) -> F
     from bizlens.routes.products import bp as products_bp
     from bizlens.routes.sales import bp as sales_bp
     from bizlens.routes.simulator import bp as simulator_bp
+    from bizlens.routes.stock_alerts import bp as stock_alerts_bp
 
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(products_bp)
     app.register_blueprint(sales_bp)
     app.register_blueprint(simulator_bp)
     app.register_blueprint(dead_stock_bp)
+    app.register_blueprint(stock_alerts_bp)
     app.register_blueprint(insights_bp)
 
     @app.errorhandler(400)

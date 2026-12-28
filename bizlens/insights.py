@@ -13,9 +13,11 @@ from typing import Any, Sequence
 
 from bizlens.calculations import (
     DeadStockReport,
+    StockAlertReport,
     ZERO,
     calculate_product_metrics,
     calculate_sale_metrics,
+    classify_stock_status,
     format_money,
     round_money,
     to_decimal,
@@ -48,6 +50,8 @@ def build_insights(
     *,
     currency_symbol: str = "$",
     as_of: date | None = None,
+    default_low_stock_threshold: int = LOW_STOCK_THRESHOLD,
+    stock_alert_report: StockAlertReport | None = None,
 ) -> list[InsightAlert]:
     """Generate deterministic, explainable alerts from current business data."""
     alerts: list[InsightAlert] = []
@@ -57,11 +61,17 @@ def build_insights(
     zero_price_products: list[tuple[dict[str, Any], Any]] = []
     low_margin_products: list[tuple[dict[str, Any], Any]] = []
     high_margin_products: list[tuple[dict[str, Any], Any]] = []
-    low_stock_active: list[tuple[dict[str, Any], Any]] = []
+    out_of_stock_items: list[tuple[dict[str, Any], Any]] = []
+    low_stock_active: list[tuple[dict[str, Any], Any, int, str]] = []
 
     dead_ids = {i.product_id for i in dead_stock_report.no_sales_items} | {
         i.product_id for i in dead_stock_report.stale_items
     }
+    threshold_default = (
+        stock_alert_report.default_threshold
+        if stock_alert_report is not None
+        else int(default_low_stock_threshold)
+    )
 
     for prod in products_with_last_sale:
         metrics = calculate_product_metrics(
@@ -72,6 +82,11 @@ def build_insights(
         )
         qty = int(prod["stock_quantity"])
         sale_count = int(prod.get("sale_count", 0))
+        raw_rl = prod.get("reorder_level")
+        custom_rl = None if raw_rl is None else int(raw_rl)
+        stock_status, effective_threshold, threshold_source = classify_stock_status(
+            qty, custom_rl, threshold_default
+        )
 
         if metrics.is_zero_price:
             zero_price_products.append((prod, metrics))
@@ -86,8 +101,10 @@ def build_insights(
         ):
             high_margin_products.append((prod, metrics))
 
-        if 0 < qty <= LOW_STOCK_THRESHOLD and sale_count > 0 and int(prod["id"]) not in dead_ids:
-            low_stock_active.append((prod, metrics))
+        if stock_status == "out_of_stock":
+            out_of_stock_items.append((prod, metrics))
+        elif stock_status == "low_stock" and sale_count > 0 and int(prod["id"]) not in dead_ids:
+            low_stock_active.append((prod, metrics, effective_threshold, threshold_source))
 
     # 1. Products priced below landed cost (excluding zero-price items)
     for prod, m in loss_products:
@@ -314,17 +331,49 @@ def build_insights(
             )
         )
 
-    # 7. Active low-stock items
+    # 7. Out-of-stock products
+    if out_of_stock_items:
+        has_active_oos = any(int(p.get("sale_count", 0)) > 0 for p, _ in out_of_stock_items)
+        evidence = [
+            {
+                "Record": f"Product #{p['id']} ({p['sku']})",
+                "Name": str(p["name"]),
+                "Remaining Stock": "0 units",
+                "Last Sale": str(p.get("last_sale_date") or "Never sold"),
+                "Unit Profit": format_money(m.unit_profit, sym),
+            }
+            for p, m in out_of_stock_items
+        ]
+        alerts.append(
+            InsightAlert(
+                category="out_of_stock",
+                severity="critical" if has_active_oos else "warning",
+                title=f"{len(out_of_stock_items)} product(s) are out of stock",
+                summary=(
+                    "Out-of-stock items have zero units available for sale. "
+                    "Alerts stay active even when a product's low-stock threshold is set to 0."
+                ),
+                formula="Stock Qty == 0",
+                recommendation=(
+                    "Review sales history and decide whether to restock active profitable items "
+                    "or keep discontinued SKUs retired."
+                ),
+                evidence=evidence,
+            )
+        )
+
+    # 8. Active low-stock items (respecting per-product reorder thresholds)
     if low_stock_active:
         evidence = [
             {
                 "Record": f"Product #{p['id']} ({p['sku']})",
                 "Name": str(p["name"]),
                 "Remaining Stock": f"{int(p['stock_quantity'])} units",
+                "Alert Threshold": f"{eff} ({src})",
                 "Last Sale": str(p.get("last_sale_date") or "N/A"),
                 "Unit Profit": format_money(m.unit_profit, sym),
             }
-            for p, m in low_stock_active
+            for p, m, eff, src in low_stock_active
         ]
         alerts.append(
             InsightAlert(
@@ -333,11 +382,15 @@ def build_insights(
                 title=f"{len(low_stock_active)} active product(s) are running low on stock",
                 summary=(
                     f"These items have sales history, remain active within {dead_stock_report.threshold_days} "
-                    f"days, and have {LOW_STOCK_THRESHOLD} or fewer units left."
+                    "days, and are at or below their configured reorder alert threshold."
                 ),
-                formula=f"0 < Stock Qty <= {LOW_STOCK_THRESHOLD} AND product is not dead stock",
+                formula=(
+                    "0 < Stock Qty <= effective_threshold "
+                    f"(custom reorder_level, else default {threshold_default}; 0 disables low-stock alert)"
+                ),
                 recommendation=(
-                    "Consider restocking profitable active items before running out of stock."
+                    "Review these active items before running out of stock. "
+                    "Reorder threshold is an alert trigger only, not a restock quantity."
                 ),
                 evidence=evidence,
             )

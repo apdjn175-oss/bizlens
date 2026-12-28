@@ -29,6 +29,7 @@ PRODUCT_CSV_COLUMNS = (
     "selling_price",
     "extra_cost_per_unit",
     "stock_quantity",
+    "reorder_level",
 )
 
 # Characters that spreadsheet apps (Excel, LibreOffice, Sheets) can interpret as formulas.
@@ -52,9 +53,9 @@ def sample_products_csv() -> str:
     writer.writerow(PRODUCT_CSV_COLUMNS)
     writer.writerows(
         [
-            ("IMP-MUG-12", "Stoneware Coffee Mug 350ml", "3.80", "11.50", "0.70", "25"),
-            ("IMP-TEA-GRN", "Organic Sencha Tin 100g", "5.40", "14.00", "0.60", "18"),
-            ("IMP-SPOON-ST", "Stainless Measuring Scoop", "1.25", "4.50", "0.25", "40"),
+            ("IMP-MUG-12", "Stoneware Coffee Mug 350ml", "3.80", "11.50", "0.70", "25", "10"),
+            ("IMP-TEA-GRN", "Organic Sencha Tin 100g", "5.40", "14.00", "0.60", "18", ""),
+            ("IMP-SPOON-ST", "Stainless Measuring Scoop", "1.25", "4.50", "0.25", "40", "0"),
         ]
     )
     return buffer.getvalue()
@@ -66,7 +67,11 @@ def export_products_csv(products: Sequence[Mapping[str, Any]]) -> str:
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(PRODUCT_CSV_COLUMNS)
     for prod in products:
-        writer.writerow([sanitize_csv_cell(prod.get(col, "")) for col in PRODUCT_CSV_COLUMNS])
+        row_values: list[str] = []
+        for col in PRODUCT_CSV_COLUMNS:
+            val = prod.get(col, "")
+            row_values.append("" if val is None else sanitize_csv_cell(val))
+        writer.writerow(row_values)
     return buffer.getvalue()
 
 
@@ -264,6 +269,11 @@ def parse_and_validate_products_csv(
             "selling_price": f"{validation.data['selling_price']:.2f}",
             "extra_cost_per_unit": f"{validation.data['extra_cost_per_unit']:.2f}",
             "stock_quantity": str(validation.data["stock_quantity"]),
+            "reorder_level": (
+                ""
+                if validation.data["reorder_level"] is None
+                else str(validation.data["reorder_level"])
+            ),
         }
         preview_rows.append(
             CsvPreviewRow(

@@ -9,9 +9,14 @@ from bizlens.calculations import (
     analyze_dead_stock,
     calculate_dashboard_summary,
     calculate_sale_metrics,
+    calculate_stock_alerts,
     to_decimal,
 )
-from bizlens.db import list_products_with_last_sale, list_sales
+from bizlens.db import (
+    get_default_low_stock_threshold,
+    list_products_with_last_sale,
+    list_sales,
+)
 from bizlens.insights import build_insights
 
 bp = Blueprint("dashboard", __name__)
@@ -23,14 +28,24 @@ def index():
     products = list_products_with_last_sale(conn)
     sales = list_sales(conn)
     threshold_days = int(current_app.config.get("DEFAULT_DEAD_STOCK_DAYS", 90))
+    default_low_stock = get_default_low_stock_threshold(conn)
 
     summary = calculate_dashboard_summary(products, sales)
     dead_report = analyze_dead_stock(products, threshold_days=threshold_days)
+    dead_ids = {i.product_id for i in dead_report.no_sales_items} | {
+        i.product_id for i in dead_report.stale_items
+    }
+    stock_report = calculate_stock_alerts(
+        products,
+        default_threshold=default_low_stock,
+        dead_stock_ids=dead_ids,
+    )
     alerts = build_insights(
         products,
         sales,
         dead_report,
         currency_symbol=current_app.config.get("CURRENCY_SYMBOL", "$"),
+        stock_alert_report=stock_report,
     )
 
     recent_sales = []
@@ -47,6 +62,7 @@ def index():
         "dashboard.html",
         summary=summary,
         dead_report=dead_report,
+        stock_report=stock_report,
         alerts=alerts[:4],
         total_alerts=len(alerts),
         recent_sales=recent_sales,

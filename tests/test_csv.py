@@ -107,9 +107,11 @@ def test_export_products_csv_escapes_formulas() -> None:
         "selling_price",
         "extra_cost_per_unit",
         "stock_quantity",
+        "reorder_level",
     ]
     assert rows[1][1].startswith("'=HYPERLINK(")
     assert rows[1][2] == "4.00"
+    assert rows[1][6] == ""
 
 
 def test_parse_csv_file_level_errors() -> None:

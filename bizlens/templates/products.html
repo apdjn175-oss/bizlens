@@ -65,7 +65,14 @@
                 {{ p.metrics.unit_profit | money }}
               </td>
               <td class="num">{{ p.metrics.margin_pct | pct }}</td>
-              <td class="num">{{ p.stock_quantity }}</td>
+              <td class="num">
+                <div>{{ p.stock_quantity }}</div>
+                {% if p.stock_status == 'out_of_stock' %}
+                  <span class="badge badge-danger">Out of stock</span>
+                {% elif p.stock_status == 'low_stock' %}
+                  <span class="badge badge-warning">Low stock (&le;{{ p.effective_threshold }})</span>
+                {% endif %}
+              </td>
               <td class="num">{{ p.metrics.inventory_cost_value | money }}</td>
               <td class="num">
                 <div class="row-actions">

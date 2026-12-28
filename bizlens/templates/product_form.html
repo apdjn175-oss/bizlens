@@ -64,6 +64,15 @@
         </div>
       </div>
 
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="reorder_level">Reorder Alert Threshold (Optional)</label>
+          <input id="reorder_level" name="reorder_level" type="number" min="0" step="1" value="{{ form_data.reorder_level }}" class="{% if errors.reorder_level %}has-error{% endif %}" placeholder="Use global default">
+          <span class="field-hint">Alert trigger only (not a restock target). Leave blank to use the global default. Enter <code>0</code> to disable low-stock alerts while keeping out-of-stock alerts.</span>
+          {% if errors.reorder_level %}<span class="field-error">{{ errors.reorder_level }}</span>{% endif %}
+        </div>
+      </div>
+
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">{% if mode == 'edit' %}Save Changes{% else %}Create Product{% endif %}</button>
         <a class="btn" href="{{ url_for('products.list_view') }}">Cancel</a>

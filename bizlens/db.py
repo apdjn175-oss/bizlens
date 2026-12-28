@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from bizlens.calculations import round_money
+from bizlens.config import LOW_STOCK_THRESHOLD
+
+LOW_STOCK_SETTING_KEY = "default_low_stock_threshold"
 
 
 class BizLensDBError(Exception):
@@ -48,6 +51,7 @@ CREATE TABLE IF NOT EXISTS products (
     selling_price TEXT NOT NULL,
     extra_cost_per_unit TEXT NOT NULL DEFAULT '0.00',
     stock_quantity INTEGER NOT NULL CHECK (stock_quantity >= 0),
+    reorder_level INTEGER NULL CHECK (reorder_level >= 0),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -64,6 +68,12 @@ CREATE TABLE IF NOT EXISTS sales (
     sale_date TEXT NOT NULL,
     created_at TEXT NOT NULL,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_product_id ON sales(product_id);
@@ -90,15 +100,74 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Apply safe, idempotent in-place schema upgrades for existing databases."""
+    columns = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(products)").fetchall()
+    }
+    if "reorder_level" not in columns:
+        conn.execute(
+            "ALTER TABLE products ADD COLUMN reorder_level INTEGER NULL CHECK (reorder_level >= 0)"
+        )
+
+
 def init_db(db_path: str | Path) -> None:
-    """Create database tables and indexes if they do not exist."""
+    """Create database tables, indexes, and apply safe migrations if needed."""
     conn = get_connection(db_path)
     try:
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
+        _migrate_schema(conn)
         conn.commit()
     finally:
         conn.close()
+
+
+def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
+    """Fetch a persisted setting value by key."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if row is None:
+        return default
+    return str(row["value"])
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Insert or update a persisted setting value."""
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at
+            """,
+            (key, value, _now_iso()),
+        )
+
+
+def get_default_low_stock_threshold(
+    conn: sqlite3.Connection,
+    fallback: int = LOW_STOCK_THRESHOLD,
+) -> int:
+    """Return the persisted global default low-stock threshold (or fallback)."""
+    raw = get_setting(conn, LOW_STOCK_SETTING_KEY)
+    if raw is None:
+        return int(fallback)
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return int(fallback)
+    return parsed if parsed >= 0 else int(fallback)
+
+
+def set_default_low_stock_threshold(conn: sqlite3.Connection, threshold: int) -> None:
+    """Persist the global default low-stock alert threshold."""
+    value = int(threshold)
+    if value < 0:
+        raise ValueError("Default low-stock threshold cannot be negative.")
+    set_setting(conn, LOW_STOCK_SETTING_KEY, str(value))
 
 
 def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -122,7 +191,8 @@ def list_products(conn: sqlite3.Connection, search: str = "") -> list[dict[str, 
         rows = conn.execute(
             """
             SELECT id, sku, name, purchase_cost, selling_price,
-                   extra_cost_per_unit, stock_quantity, created_at, updated_at
+                   extra_cost_per_unit, stock_quantity, reorder_level,
+                   created_at, updated_at
             FROM products
             WHERE sku LIKE ? OR name LIKE ?
             ORDER BY name COLLATE NOCASE ASC, sku ASC
@@ -133,7 +203,8 @@ def list_products(conn: sqlite3.Connection, search: str = "") -> list[dict[str, 
         rows = conn.execute(
             """
             SELECT id, sku, name, purchase_cost, selling_price,
-                   extra_cost_per_unit, stock_quantity, created_at, updated_at
+                   extra_cost_per_unit, stock_quantity, reorder_level,
+                   created_at, updated_at
             FROM products
             ORDER BY name COLLATE NOCASE ASC, sku ASC
             """
@@ -153,6 +224,7 @@ def list_products_with_last_sale(conn: sqlite3.Connection) -> list[dict[str, Any
             p.selling_price,
             p.extra_cost_per_unit,
             p.stock_quantity,
+            p.reorder_level,
             p.created_at,
             p.updated_at,
             s.last_sale_date,
@@ -180,7 +252,8 @@ def get_product(conn: sqlite3.Connection, product_id: int) -> dict[str, Any] | N
     row = conn.execute(
         """
         SELECT id, sku, name, purchase_cost, selling_price,
-               extra_cost_per_unit, stock_quantity, created_at, updated_at
+               extra_cost_per_unit, stock_quantity, reorder_level,
+               created_at, updated_at
         FROM products
         WHERE id = ?
         """,
@@ -198,6 +271,7 @@ def create_product(
     selling_price: Decimal,
     extra_cost_per_unit: Decimal,
     stock_quantity: int,
+    reorder_level: int | None = None,
     created_at: str | None = None,
 ) -> int:
     """Insert a new product and return its row ID."""
@@ -208,9 +282,10 @@ def create_product(
                 """
                 INSERT INTO products (
                     sku, name, purchase_cost, selling_price,
-                    extra_cost_per_unit, stock_quantity, created_at, updated_at
+                    extra_cost_per_unit, stock_quantity, reorder_level,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sku.strip().upper(),
@@ -219,6 +294,7 @@ def create_product(
                     _money_str(selling_price),
                     _money_str(extra_cost_per_unit),
                     int(stock_quantity),
+                    None if reorder_level is None else int(reorder_level),
                     timestamp,
                     timestamp,
                 ),
@@ -251,13 +327,16 @@ def create_products_bulk(
     try:
         for item in products:
             sku = str(item["sku"]).strip().upper()
+            raw_rl = item.get("reorder_level")
+            reorder_val = None if raw_rl is None else int(raw_rl)
             conn.execute(
                 """
                 INSERT INTO products (
                     sku, name, purchase_cost, selling_price,
-                    extra_cost_per_unit, stock_quantity, created_at, updated_at
+                    extra_cost_per_unit, stock_quantity, reorder_level,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sku,
@@ -266,6 +345,7 @@ def create_products_bulk(
                     _money_str(item["selling_price"]),
                     _money_str(item["extra_cost_per_unit"]),
                     int(item["stock_quantity"]),
+                    reorder_val,
                     timestamp,
                     timestamp,
                 ),
@@ -292,6 +372,7 @@ def update_product(
     selling_price: Decimal,
     extra_cost_per_unit: Decimal,
     stock_quantity: int,
+    reorder_level: int | None = None,
 ) -> None:
     """Update an existing product record."""
     try:
@@ -305,6 +386,7 @@ def update_product(
                     selling_price = ?,
                     extra_cost_per_unit = ?,
                     stock_quantity = ?,
+                    reorder_level = ?,
                     updated_at = ?
                 WHERE id = ?
                 """,
@@ -315,6 +397,7 @@ def update_product(
                     _money_str(selling_price),
                     _money_str(extra_cost_per_unit),
                     int(stock_quantity),
+                    None if reorder_level is None else int(reorder_level),
                     _now_iso(),
                     int(product_id),
                 ),

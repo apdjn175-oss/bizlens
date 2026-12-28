@@ -103,6 +103,15 @@
         <a class="btn btn-sm" href="{{ url_for('insights.index') }}">View all</a>
       </div>
       <div class="panel-body">
+        {% if stock_report.total_alert_count > 0 %}
+          <div class="banner {% if stock_report.out_of_stock_count > 0 %}banner-danger{% else %}banner-warning{% endif %}">
+            <strong>Stock Alert:</strong> {{ stock_report.total_alert_count }} SKU(s) need attention —
+            {{ stock_report.out_of_stock_count }} out of stock, {{ stock_report.low_stock_count }} low stock.
+            <a href="{{ url_for('stock_alerts.index') }}">Review</a>
+          </div>
+          <br>
+        {% endif %}
+
         {% if dead_report.total_flagged_count > 0 %}
           <div class="banner banner-warning">
             <strong>Dead Stock Alert:</strong> {{ dead_report.total_flagged_count }} stocked SKU(s) flagged ({{ dead_report.total_tied_up_value | money }} tied up) —

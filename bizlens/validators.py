@@ -187,6 +187,18 @@ def validate_product_form(form: Mapping[str, Any]) -> ValidationResult:
     else:
         data["stock_quantity"] = stock_qty
 
+    reorder_raw = _clean_text(form.get("reorder_level"))
+    if reorder_raw == "":
+        data["reorder_level"] = None
+    else:
+        reorder_val, err = validate_integer(
+            reorder_raw, "Reorder threshold", min_value=0, max_value=MAX_QUANTITY
+        )
+        if err:
+            errors["reorder_level"] = err
+        else:
+            data["reorder_level"] = reorder_val
+
     return ValidationResult(data=data, errors=errors)
 
 
@@ -321,6 +333,23 @@ def validate_dead_stock_days(raw: Any, default: int = 90) -> tuple[int, str | No
         "Dead stock period (days)",
         min_value=MIN_DEAD_STOCK_DAYS,
         max_value=MAX_DEAD_STOCK_DAYS,
+    )
+    if err or value is None:
+        return default, err
+    return value, None
+
+
+def validate_reorder_threshold(raw: Any, default: int = 5) -> tuple[int, str | None]:
+    """Validate the global default low-stock alert threshold (0 disables low-stock alerts)."""
+    text = _clean_text(raw)
+    if not text:
+        return default, "Default reorder threshold is required."
+
+    value, err = validate_integer(
+        text,
+        "Default reorder threshold",
+        min_value=0,
+        max_value=MAX_QUANTITY,
     )
     if err or value is None:
         return default, err

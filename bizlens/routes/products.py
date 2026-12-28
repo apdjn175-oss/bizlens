@@ -24,7 +24,11 @@ from flask import (
 )
 
 from bizlens import get_db
-from bizlens.calculations import calculate_product_metrics, to_decimal
+from bizlens.calculations import (
+    calculate_product_metrics,
+    classify_stock_status,
+    to_decimal,
+)
 from bizlens.config import (
     CSV_PREVIEW_TTL_SECONDS,
     MAX_CSV_ROWS,
@@ -43,6 +47,7 @@ from bizlens.db import (
     create_product,
     create_products_bulk,
     delete_product,
+    get_default_low_stock_threshold,
     get_product,
     list_existing_skus,
     list_products,
@@ -154,6 +159,7 @@ def list_view():
     search = request.args.get("q", "").strip()
     conn = get_db()
     rows = list_products(conn, search=search)
+    default_threshold = get_default_low_stock_threshold(conn)
 
     products = []
     for row in rows:
@@ -163,9 +169,27 @@ def list_view():
             extra_cost_per_unit=to_decimal(row["extra_cost_per_unit"]),
             stock_quantity=int(row["stock_quantity"]),
         )
-        products.append({**row, "metrics": metrics})
+        raw_rl = row.get("reorder_level")
+        custom_rl = None if raw_rl is None else int(raw_rl)
+        stock_status, effective_threshold, threshold_source = classify_stock_status(
+            int(row["stock_quantity"]), custom_rl, default_threshold
+        )
+        products.append(
+            {
+                **row,
+                "metrics": metrics,
+                "stock_status": stock_status,
+                "effective_threshold": effective_threshold,
+                "threshold_source": threshold_source,
+            }
+        )
 
-    return render_template("products.html", products=products, search=search)
+    return render_template(
+        "products.html",
+        products=products,
+        search=search,
+        default_threshold=default_threshold,
+    )
 
 
 @bp.route("/new", methods=["GET", "POST"])
@@ -178,6 +202,7 @@ def create_view():
         "selling_price": "",
         "extra_cost_per_unit": "0.00",
         "stock_quantity": "0",
+        "reorder_level": "",
     }
 
     if request.method == "POST":
@@ -220,6 +245,9 @@ def edit_view(product_id: int):
         "selling_price": str(product["selling_price"]),
         "extra_cost_per_unit": str(product["extra_cost_per_unit"]),
         "stock_quantity": str(product["stock_quantity"]),
+        "reorder_level": (
+            "" if product.get("reorder_level") is None else str(product["reorder_level"])
+        ),
     }
 
     if request.method == "POST":
@@ -358,6 +386,7 @@ def import_csv_confirm_view():
                 "selling_price": Decimal(validation.data["selling_price"]),
                 "extra_cost_per_unit": Decimal(validation.data["extra_cost_per_unit"]),
                 "stock_quantity": int(validation.data["stock_quantity"]),
+                "reorder_level": validation.data["reorder_level"],
             }
         )
 

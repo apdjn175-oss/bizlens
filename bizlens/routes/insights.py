@@ -6,7 +6,11 @@ from flask import Blueprint, current_app, render_template, request
 
 from bizlens import get_db
 from bizlens.calculations import analyze_dead_stock
-from bizlens.db import list_products_with_last_sale, list_sales
+from bizlens.db import (
+    get_default_low_stock_threshold,
+    list_products_with_last_sale,
+    list_sales,
+)
 from bizlens.insights import build_insights
 from bizlens.validators import validate_dead_stock_days
 
@@ -23,12 +27,14 @@ def index():
     conn = get_db()
     products = list_products_with_last_sale(conn)
     sales = list_sales(conn)
+    default_low_stock = get_default_low_stock_threshold(conn)
     dead_report = analyze_dead_stock(products, threshold_days=threshold_days)
     alerts = build_insights(
         products,
         sales,
         dead_report,
         currency_symbol=current_app.config.get("CURRENCY_SYMBOL", "$"),
+        default_low_stock_threshold=default_low_stock,
     )
 
     severity_filter = request.args.get("severity", "all").strip().lower()

@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Stock Alerts{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Stock Alerts</h1>
+    <p class="page-subtitle">Monitor out-of-stock and low-stock products using per-product or global alert thresholds.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.list_view') }}">Manage Products</a>
+  </div>
+</div>
+
+<section class="kpi-grid" aria-label="Stock alert summary">
+  <div class="kpi-card">
+    <div class="kpi-label">Out of Stock</div>
+    <div class="kpi-value {% if report.out_of_stock_count > 0 %}negative{% endif %}">{{ report.out_of_stock_count }}</div>
+    <div class="kpi-meta">0 units remaining</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Low Stock</div>
+    <div class="kpi-value {% if report.low_stock_count > 0 %}text-warning{% endif %}">{{ report.low_stock_count }}</div>
+    <div class="kpi-meta">At or below alert trigger</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Total Flagged</div>
+    <div class="kpi-value {% if report.total_alert_count > 0 %}negative{% endif %}">{{ report.total_alert_count }}</div>
+    <div class="kpi-meta">Out of {{ total_products }} product(s)</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Default Threshold</div>
+    <div class="kpi-value">{{ report.default_threshold }}</div>
+    <div class="kpi-meta">
+      {% if report.default_threshold == 0 %}
+        Low-stock off by default
+      {% else %}
+        Alert trigger when blank
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">Global Default Alert Threshold</h2>
+    <span class="badge badge-neutral">Alert trigger only</span>
+  </div>
+  <div class="panel-body">
+    <form class="toolbar" method="post" action="{{ url_for('stock_alerts.update_threshold_view') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label for="default_threshold"><strong>Default threshold (units):</strong></label>
+      <input id="default_threshold" name="default_threshold" type="number" min="0" step="1" value="{{ report.default_threshold }}" required>
+      <button type="submit" class="btn btn-primary btn-sm">Save Default</button>
+    </form>
+    <p class="field-hint">
+      Applies to products with a blank reorder threshold. Setting a threshold to <code>0</code> disables low-stock alerts while keeping out-of-stock alerts active.
+      Thresholds are alert triggers only, not restock targets.
+    </p>
+  </div>
+</section>
+
+<div class="filter-tabs" role="navigation" aria-label="Filter stock alerts by status">
+  <a class="tab-link {% if status_filter == 'alerts' %}active{% endif %}" href="{{ url_for('stock_alerts.index', status='alerts', activity=activity_filter, q=search) }}">Alerts ({{ report.total_alert_count }})</a>
+  <a class="tab-link {% if status_filter == 'out_of_stock' %}active{% endif %}" href="{{ url_for('stock_alerts.index', status='out_of_stock', activity=activity_filter, q=search) }}">Out of Stock ({{ report.out_of_stock_count }})</a>
+  <a class="tab-link {% if status_filter == 'low_stock' %}active{% endif %}" href="{{ url_for('stock_alerts.index', status='low_stock', activity=activity_filter, q=search) }}">Low Stock ({{ report.low_stock_count }})</a>
+  <a class="tab-link {% if status_filter == 'healthy' %}active{% endif %}" href="{{ url_for('stock_alerts.index', status='healthy', activity=activity_filter, q=search) }}">Healthy ({{ report.healthy_count }})</a>
+  <a class="tab-link {% if status_filter == 'all' %}active{% endif %}" href="{{ url_for('stock_alerts.index', status='all', activity=activity_filter, q=search) }}">All Products ({{ total_products }})</a>
+</div>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">Products ({{ items | length }})</h2>
+    <form class="toolbar" method="get" action="{{ url_for('stock_alerts.index') }}">
+      <input type="hidden" name="status" value="{{ status_filter }}">
+      <select name="activity" aria-label="Filter by sales activity">
+        <option value="all" {% if activity_filter == 'all' %}selected{% endif %}>All activity</option>
+        <option value="active_only" {% if activity_filter == 'active_only' %}selected{% endif %}>Active only</option>
+        <option value="dead_only" {% if activity_filter == 'dead_only' %}selected{% endif %}>Dead / unsold only</option>
+      </select>
+      <input type="search" name="q" value="{{ search }}" placeholder="Search SKU or name..." aria-label="Search SKU or name">
+      <button type="submit" class="btn btn-sm">Filter</button>
+      {% if search or activity_filter != 'all' %}
+        <a class="btn btn-sm" href="{{ url_for('stock_alerts.index', status=status_filter) }}">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+
+  {% if total_products == 0 %}
+    <div class="empty-state">
+      <h3>No products in catalog yet</h3>
+      <p>Add products or import a CSV to monitor out-of-stock and low-stock alert triggers.</p>
+      <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">Add First Product</a>
+    </div>
+  {% elif items %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>SKU</th>
+            <th>Product</th>
+            <th>Status</th>
+            <th class="num">Stock</th>
+            <th class="num">Alert Threshold</th>
+            <th class="num">Landed Cost</th>
+            <th class="num">Unit Profit</th>
+            <th>Last Sale</th>
+            <th class="num">Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in items %}
+            <tr class="{% if item.status == 'out_of_stock' %}row-invalid{% elif item.status == 'low_stock' %}row-duplicate{% endif %}">
+              <td class="mono">{{ item.sku }}</td>
+              <td>
+                <div>{{ item.name }}</div>
+                {% if item.is_dead_stock %}
+                  <span class="badge badge-neutral">Dead / no recent sales</span>
+                {% endif %}
+              </td>
+              <td>
+                {% if item.status == 'out_of_stock' %}
+                  <span class="badge badge-danger">Out of stock</span>
+                {% elif item.status == 'low_stock' %}
+                  <span class="badge badge-warning">Low stock</span>
+                {% else %}
+                  <span class="badge badge-success">Healthy</span>
+                {% endif %}
+              </td>
+              <td class="num"><strong>{{ item.stock_quantity }}</strong></td>
+              <td class="num">
+                {% if item.effective_threshold == 0 %}
+                  <span>Off (0)</span>
+                {% else %}
+                  <span>{{ item.effective_threshold }}</span>
+                {% endif %}
+                <span class="badge badge-neutral">{{ item.threshold_source }}</span>
+              </td>
+              <td class="num">{{ item.unit_cost | money }}</td>
+              <td class="num {% if item.unit_profit < 0 %}text-danger{% elif item.unit_profit > 0 %}text-success{% endif %}">
+                {{ item.unit_profit | money }}
+              </td>
+              <td class="mono">{{ item.last_sale_date.isoformat() if item.last_sale_date else 'Never' }}</td>
+              <td class="num">
+                <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=item.product_id) }}">Edit</a>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>No matching products</h3>
+      <p>
+        {% if status_filter == 'alerts' and not search and activity_filter == 'all' %}
+          All products are currently above their low-stock alert threshold.
+        {% else %}
+          Try adjusting your status, activity, or search filters.
+        {% endif %}
+      </p>
+      <a class="btn btn-sm" href="{{ url_for('stock_alerts.index', status='all') }}">Show All Products</a>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

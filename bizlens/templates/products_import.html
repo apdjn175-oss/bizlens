@@ -33,7 +33,7 @@
         <input id="csv_file" name="csv_file" type="file" accept=".csv,text/csv" required>
         <span class="field-hint">
           Required columns: <code>{{ required_columns | join(', ') }}</code>.
-          Optional column: <code>extra_cost_per_unit</code> (defaults to <code>0.00</code>).
+          Optional columns: <code>extra_cost_per_unit</code> (defaults to <code>0.00</code>), <code>reorder_level</code> (blank uses global default; <code>0</code> disables low-stock alerts).
           All-or-nothing import: if any row has an error or duplicate SKU, nothing is saved.
         </span>
       </div>

@@ -746,3 +746,127 @@ def calculate_sales_dashboard(
         top_products=top_products,
         monthly_trend=monthly_trend,
     )
+
+
+@dataclass(frozen=True)
+class StockAlertItem:
+    """Stock alert evaluation for a single product.
+
+    ``reorder_level`` is strictly an alert trigger (not a restock target):
+    - ``None`` uses ``default_threshold``
+    - ``0`` disables low-stock alerts while still triggering ``out_of_stock``
+    - ``>= 1`` sets a custom per-product low-stock trigger
+    """
+
+    product_id: int
+    sku: str
+    name: str
+    stock_quantity: int
+    custom_reorder_level: int | None
+    effective_threshold: int
+    threshold_source: str  # "custom" or "default"
+    status: str  # "out_of_stock", "low_stock", or "healthy"
+    unit_cost: Decimal
+    unit_profit: Decimal
+    last_sale_date: date | None
+    sale_count: int
+    is_dead_stock: bool
+
+
+@dataclass(frozen=True)
+class StockAlertReport:
+    """Summary and per-product alert classification for inventory levels."""
+
+    default_threshold: int
+    items: list[StockAlertItem]
+    out_of_stock_count: int
+    low_stock_count: int
+    healthy_count: int
+    total_alert_count: int
+
+
+def classify_stock_status(
+    stock_quantity: int,
+    custom_reorder_level: int | None,
+    default_threshold: int,
+) -> tuple[str, int, str]:
+    """Return (status, effective_threshold, threshold_source) for a product."""
+    qty = int(stock_quantity)
+    if custom_reorder_level is None:
+        effective = int(default_threshold)
+        source = "default"
+    else:
+        effective = int(custom_reorder_level)
+        source = "custom"
+
+    if qty <= 0:
+        return "out_of_stock", effective, source
+    if effective > 0 and qty <= effective:
+        return "low_stock", effective, source
+    return "healthy", effective, source
+
+
+def calculate_stock_alerts(
+    products_with_last_sale: Sequence[Mapping[str, Any]],
+    default_threshold: int,
+    dead_stock_ids: set[int] | None = None,
+) -> StockAlertReport:
+    """Evaluate out-of-stock and low-stock alert triggers across all products."""
+    if default_threshold < 0:
+        raise ValueError("Default low-stock threshold cannot be negative.")
+
+    dead_ids = dead_stock_ids or set()
+    items: list[StockAlertItem] = []
+    out_count = 0
+    low_count = 0
+    healthy_count = 0
+
+    for row in products_with_last_sale:
+        qty = int(row["stock_quantity"])
+        raw_rl = row.get("reorder_level")
+        custom_rl = None if raw_rl is None else int(raw_rl)
+
+        status, effective, source = classify_stock_status(qty, custom_rl, default_threshold)
+        if status == "out_of_stock":
+            out_count += 1
+        elif status == "low_stock":
+            low_count += 1
+        else:
+            healthy_count += 1
+
+        unit_cost = calculate_unit_cost(
+            to_decimal(row["purchase_cost"]),
+            to_decimal(row["extra_cost_per_unit"]),
+        )
+        unit_profit = calculate_gross_profit(to_decimal(row["selling_price"]), unit_cost)
+        pid = int(row["id"])
+
+        items.append(
+            StockAlertItem(
+                product_id=pid,
+                sku=str(row["sku"]),
+                name=str(row["name"]),
+                stock_quantity=qty,
+                custom_reorder_level=custom_rl,
+                effective_threshold=effective,
+                threshold_source=source,
+                status=status,
+                unit_cost=unit_cost,
+                unit_profit=unit_profit,
+                last_sale_date=parse_iso_date(row.get("last_sale_date")),
+                sale_count=int(row.get("sale_count", 0)),
+                is_dead_stock=(pid in dead_ids),
+            )
+        )
+
+    status_rank = {"out_of_stock": 0, "low_stock": 1, "healthy": 2}
+    items.sort(key=lambda i: (status_rank[i.status], i.stock_quantity, i.sku.lower()))
+
+    return StockAlertReport(
+        default_threshold=int(default_threshold),
+        items=items,
+        out_of_stock_count=out_count,
+        low_stock_count=low_count,
+        healthy_count=healthy_count,
+        total_alert_count=out_count + low_count,
+    )
