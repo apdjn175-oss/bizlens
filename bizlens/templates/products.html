@@ -76,6 +76,7 @@
               <td class="num">{{ p.metrics.inventory_cost_value | money }}</td>
               <td class="num">
                 <div class="row-actions">
+                  <a class="btn btn-sm" href="{{ url_for('movements.index', product_id=p.id) }}">History</a>
                   <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=p.id) }}">Edit</a>
                   <form class="inline-form" method="post" action="{{ url_for('products.delete_view', product_id=p.id) }}" data-confirm="Delete {{ p.name }} ({{ p.sku }})? Historical sales records will be preserved with their original cost snapshot.">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

@@ -76,8 +76,30 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS inventory_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NULL,
+    product_sku TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    sale_id INTEGER NULL,
+    reason TEXT NOT NULL CHECK (
+        reason IN ('sale', 'sale_deleted', 'manual_adjustment', 'initial_stock', 'csv_import')
+    ),
+    quantity_change INTEGER NOT NULL CHECK (quantity_change != 0),
+    stock_before INTEGER NOT NULL CHECK (stock_before >= 0),
+    stock_after INTEGER NOT NULL CHECK (stock_after >= 0),
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    CHECK (stock_after = stock_before + quantity_change),
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
+    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sales_product_id ON sales(product_id);
 CREATE INDEX IF NOT EXISTS idx_sales_sale_date ON sales(sale_date);
+CREATE INDEX IF NOT EXISTS idx_movements_product_id ON inventory_movements(product_id);
+CREATE INDEX IF NOT EXISTS idx_movements_created_at ON inventory_movements(created_at);
+CREATE INDEX IF NOT EXISTS idx_movements_reason ON inventory_movements(reason);
 """
 
 
@@ -262,6 +284,48 @@ def get_product(conn: sqlite3.Connection, product_id: int) -> dict[str, Any] | N
     return _row_to_dict(row)
 
 
+def _insert_movement(
+    conn: sqlite3.Connection,
+    *,
+    product_id: int | None,
+    product_sku: str,
+    product_name: str,
+    reason: str,
+    quantity_change: int,
+    stock_before: int,
+    stock_after: int,
+    created_at: str,
+    sale_id: int | None = None,
+    note: str = "",
+) -> None:
+    """Append an inventory movement row inside the caller's active transaction."""
+    delta = int(quantity_change)
+    if delta == 0:
+        return
+    conn.execute(
+        """
+        INSERT INTO inventory_movements (
+            product_id, product_sku, product_name, sale_id,
+            reason, quantity_change, stock_before, stock_after,
+            note, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            product_id,
+            product_sku.strip().upper(),
+            product_name.strip(),
+            sale_id,
+            reason,
+            delta,
+            int(stock_before),
+            int(stock_after),
+            note.strip(),
+            created_at,
+        ),
+    )
+
+
 def create_product(
     conn: sqlite3.Connection,
     *,
@@ -273,35 +337,59 @@ def create_product(
     stock_quantity: int,
     reorder_level: int | None = None,
     created_at: str | None = None,
+    initial_note: str = "Opening stock",
 ) -> int:
-    """Insert a new product and return its row ID."""
+    """Insert a new product (and opening movement when stock > 0) atomically."""
     timestamp = created_at or _now_iso()
+    norm_sku = sku.strip().upper()
+    norm_name = name.strip()
+    qty = int(stock_quantity)
+
+    conn.execute("BEGIN IMMEDIATE;")
     try:
-        with conn:
-            cursor = conn.execute(
-                """
-                INSERT INTO products (
-                    sku, name, purchase_cost, selling_price,
-                    extra_cost_per_unit, stock_quantity, reorder_level,
-                    created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    sku.strip().upper(),
-                    name.strip(),
-                    _money_str(purchase_cost),
-                    _money_str(selling_price),
-                    _money_str(extra_cost_per_unit),
-                    int(stock_quantity),
-                    None if reorder_level is None else int(reorder_level),
-                    timestamp,
-                    timestamp,
-                ),
+        cursor = conn.execute(
+            """
+            INSERT INTO products (
+                sku, name, purchase_cost, selling_price,
+                extra_cost_per_unit, stock_quantity, reorder_level,
+                created_at, updated_at
             )
-            return int(cursor.lastrowid)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                norm_sku,
+                norm_name,
+                _money_str(purchase_cost),
+                _money_str(selling_price),
+                _money_str(extra_cost_per_unit),
+                qty,
+                None if reorder_level is None else int(reorder_level),
+                timestamp,
+                timestamp,
+            ),
+        )
+        product_id = int(cursor.lastrowid)
+        if qty > 0:
+            _insert_movement(
+                conn,
+                product_id=product_id,
+                product_sku=norm_sku,
+                product_name=norm_name,
+                reason="initial_stock",
+                quantity_change=qty,
+                stock_before=0,
+                stock_after=qty,
+                note=initial_note,
+                created_at=timestamp,
+            )
+        conn.commit()
+        return product_id
     except sqlite3.IntegrityError as exc:
-        raise DuplicateSKUError(f"A product with SKU '{sku.strip().upper()}' already exists.") from exc
+        conn.rollback()
+        raise DuplicateSKUError(f"A product with SKU '{norm_sku}' already exists.") from exc
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def list_existing_skus(conn: sqlite3.Connection) -> set[str]:
@@ -314,10 +402,10 @@ def create_products_bulk(
     conn: sqlite3.Connection,
     products: Sequence[Mapping[str, Any]],
 ) -> int:
-    """Insert multiple products atomically inside a single transaction.
+    """Insert multiple products and positive opening movements atomically.
 
     If any row fails (e.g., duplicate SKU or constraint violation), the entire
-    batch is rolled back so zero rows are saved.
+    batch (including all movements) is rolled back so zero rows are saved.
     """
     if not products:
         return 0
@@ -327,9 +415,11 @@ def create_products_bulk(
     try:
         for item in products:
             sku = str(item["sku"]).strip().upper()
+            name = str(item["name"]).strip()
+            qty = int(item["stock_quantity"])
             raw_rl = item.get("reorder_level")
             reorder_val = None if raw_rl is None else int(raw_rl)
-            conn.execute(
+            cursor = conn.execute(
                 """
                 INSERT INTO products (
                     sku, name, purchase_cost, selling_price,
@@ -340,16 +430,30 @@ def create_products_bulk(
                 """,
                 (
                     sku,
-                    str(item["name"]).strip(),
+                    name,
                     _money_str(item["purchase_cost"]),
                     _money_str(item["selling_price"]),
                     _money_str(item["extra_cost_per_unit"]),
-                    int(item["stock_quantity"]),
+                    qty,
                     reorder_val,
                     timestamp,
                     timestamp,
                 ),
             )
+            product_id = int(cursor.lastrowid)
+            if qty > 0:
+                _insert_movement(
+                    conn,
+                    product_id=product_id,
+                    product_sku=sku,
+                    product_name=name,
+                    reason="csv_import",
+                    quantity_change=qty,
+                    stock_before=0,
+                    stock_after=qty,
+                    note="Imported via CSV",
+                    created_at=timestamp,
+                )
         conn.commit()
         return len(products)
     except sqlite3.IntegrityError as exc:
@@ -373,39 +477,67 @@ def update_product(
     extra_cost_per_unit: Decimal,
     stock_quantity: int,
     reorder_level: int | None = None,
+    adjustment_note: str = "",
 ) -> None:
-    """Update an existing product record."""
+    """Update an existing product and atomically log stock change if quantity changed."""
+    norm_sku = sku.strip().upper()
+    norm_name = name.strip()
+    new_stock = int(stock_quantity)
+    now = _now_iso()
+
+    conn.execute("BEGIN IMMEDIATE;")
     try:
-        with conn:
-            cursor = conn.execute(
-                """
-                UPDATE products
-                SET sku = ?,
-                    name = ?,
-                    purchase_cost = ?,
-                    selling_price = ?,
-                    extra_cost_per_unit = ?,
-                    stock_quantity = ?,
-                    reorder_level = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    sku.strip().upper(),
-                    name.strip(),
-                    _money_str(purchase_cost),
-                    _money_str(selling_price),
-                    _money_str(extra_cost_per_unit),
-                    int(stock_quantity),
-                    None if reorder_level is None else int(reorder_level),
-                    _now_iso(),
-                    int(product_id),
-                ),
+        existing = get_product(conn, int(product_id))
+        if existing is None:
+            raise ProductNotFoundError(f"Product {product_id} was not found.")
+
+        old_stock = int(existing["stock_quantity"])
+        conn.execute(
+            """
+            UPDATE products
+            SET sku = ?,
+                name = ?,
+                purchase_cost = ?,
+                selling_price = ?,
+                extra_cost_per_unit = ?,
+                stock_quantity = ?,
+                reorder_level = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                norm_sku,
+                norm_name,
+                _money_str(purchase_cost),
+                _money_str(selling_price),
+                _money_str(extra_cost_per_unit),
+                new_stock,
+                None if reorder_level is None else int(reorder_level),
+                now,
+                int(product_id),
+            ),
+        )
+        delta = new_stock - old_stock
+        if delta != 0:
+            _insert_movement(
+                conn,
+                product_id=int(product_id),
+                product_sku=norm_sku,
+                product_name=norm_name,
+                reason="manual_adjustment",
+                quantity_change=delta,
+                stock_before=old_stock,
+                stock_after=new_stock,
+                note=adjustment_note,
+                created_at=now,
             )
-            if cursor.rowcount == 0:
-                raise ProductNotFoundError(f"Product {product_id} was not found.")
+        conn.commit()
     except sqlite3.IntegrityError as exc:
-        raise DuplicateSKUError(f"A product with SKU '{sku.strip().upper()}' already exists.") from exc
+        conn.rollback()
+        raise DuplicateSKUError(f"A product with SKU '{norm_sku}' already exists.") from exc
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def delete_product(conn: sqlite3.Connection, product_id: int) -> dict[str, Any]:
@@ -473,6 +605,7 @@ def record_sale(
             raise ProductNotFoundError(f"Product {product_id} was not found.")
 
         if decrement_stock:
+            stock_before = int(product["stock_quantity"])
             cursor = conn.execute(
                 """
                 UPDATE products
@@ -484,10 +617,12 @@ def record_sale(
             )
             if cursor.rowcount != 1:
                 raise InsufficientStockError(
-                    available=int(product["stock_quantity"]),
+                    available=stock_before,
                     requested=qty,
                     sku=str(product["sku"]),
                 )
+        else:
+            stock_before = int(product["stock_quantity"])
 
         cursor = conn.execute(
             """
@@ -510,15 +645,31 @@ def record_sale(
                 now,
             ),
         )
+        sale_id = int(cursor.lastrowid)
+        if decrement_stock:
+            _insert_movement(
+                conn,
+                product_id=int(product["id"]),
+                product_sku=str(product["sku"]),
+                product_name=str(product["name"]),
+                sale_id=sale_id,
+                reason="sale",
+                quantity_change=-qty,
+                stock_before=stock_before,
+                stock_after=stock_before - qty,
+                note=f"Sale #{sale_id} ({sale_date.isoformat()})",
+                created_at=now,
+            )
         conn.commit()
-        return int(cursor.lastrowid)
+        return sale_id
     except Exception:
         conn.rollback()
         raise
 
 
 def delete_sale(conn: sqlite3.Connection, sale_id: int) -> dict[str, Any]:
-    """Delete a sale record and restore product stock if the product still exists."""
+    """Delete a sale record and restore product stock (with movement log) atomically."""
+    now = _now_iso()
     conn.execute("BEGIN IMMEDIATE;")
     try:
         row = conn.execute(
@@ -538,15 +689,32 @@ def delete_sale(conn: sqlite3.Connection, sale_id: int) -> dict[str, Any]:
         conn.execute("DELETE FROM sales WHERE id = ?", (int(sale_id),))
 
         if sale["product_id"] is not None:
-            conn.execute(
-                """
-                UPDATE products
-                SET stock_quantity = stock_quantity + ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (int(sale["quantity"]), _now_iso(), int(sale["product_id"])),
-            )
+            product = get_product(conn, int(sale["product_id"]))
+            if product is not None:
+                stock_before = int(product["stock_quantity"])
+                qty = int(sale["quantity"])
+                conn.execute(
+                    """
+                    UPDATE products
+                    SET stock_quantity = stock_quantity + ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (qty, now, int(sale["product_id"])),
+                )
+                _insert_movement(
+                    conn,
+                    product_id=int(product["id"]),
+                    product_sku=str(product["sku"]),
+                    product_name=str(product["name"]),
+                    sale_id=None,
+                    reason="sale_deleted",
+                    quantity_change=qty,
+                    stock_before=stock_before,
+                    stock_after=stock_before + qty,
+                    note=f"Sale #{sale['id']} deleted ({sale['sale_date']})",
+                    created_at=now,
+                )
         conn.commit()
         return sale
     except Exception:
@@ -554,8 +722,83 @@ def delete_sale(conn: sqlite3.Connection, sale_id: int) -> dict[str, Any]:
         raise
 
 
+def list_inventory_movements(
+    conn: sqlite3.Connection,
+    *,
+    product_id: int | None = None,
+    reason: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    search: str = "",
+    page: int = 1,
+    per_page: int = 50,
+) -> tuple[list[dict[str, Any]], int, dict[str, int]]:
+    """Query paginated inventory movements with parameterized filters and summary totals."""
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if product_id is not None:
+        clauses.append("product_id = ?")
+        params.append(int(product_id))
+    if reason:
+        clauses.append("reason = ?")
+        params.append(reason)
+    if start_date is not None:
+        clauses.append("substr(created_at, 1, 10) >= ?")
+        params.append(start_date.isoformat())
+    if end_date is not None:
+        clauses.append("substr(created_at, 1, 10) <= ?")
+        params.append(end_date.isoformat())
+    term = search.strip()
+    if term:
+        like_term = f"%{term}%"
+        clauses.append("(product_sku LIKE ? OR product_name LIKE ? OR note LIKE ?)")
+        params.extend([like_term, like_term, like_term])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    summary_row = conn.execute(
+        f"""
+        SELECT
+            COUNT(*) AS total_count,
+            COALESCE(SUM(CASE WHEN quantity_change > 0 THEN quantity_change ELSE 0 END), 0) AS units_in,
+            COALESCE(SUM(CASE WHEN quantity_change < 0 THEN ABS(quantity_change) ELSE 0 END), 0) AS units_out,
+            COALESCE(SUM(quantity_change), 0) AS net_change
+        FROM inventory_movements
+        {where_sql}
+        """,
+        tuple(params),
+    ).fetchone()
+
+    total_count = int(summary_row["total_count"])
+    summary = {
+        "total_movements": total_count,
+        "units_in": int(summary_row["units_in"]),
+        "units_out": int(summary_row["units_out"]),
+        "net_change": int(summary_row["net_change"]),
+    }
+
+    safe_per_page = max(1, int(per_page))
+    safe_page = max(1, int(page))
+    offset = (safe_page - 1) * safe_per_page
+
+    rows = conn.execute(
+        f"""
+        SELECT id, product_id, product_sku, product_name, sale_id,
+               reason, quantity_change, stock_before, stock_after,
+               note, created_at
+        FROM inventory_movements
+        {where_sql}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?
+        """,
+        (*params, safe_per_page, offset),
+    ).fetchall()
+    return [dict(r) for r in rows], total_count, summary
+
+
 def clear_all_data(conn: sqlite3.Connection) -> None:
-    """Remove all sales and products (used by explicit demo reset / tests)."""
+    """Remove all movements, sales, and products (used by explicit demo reset / tests)."""
     with conn:
+        conn.execute("DELETE FROM inventory_movements")
         conn.execute("DELETE FROM sales")
         conn.execute("DELETE FROM products")

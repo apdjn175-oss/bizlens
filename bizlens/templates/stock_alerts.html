@@ -142,7 +142,10 @@
               </td>
               <td class="mono">{{ item.last_sale_date.isoformat() if item.last_sale_date else 'Never' }}</td>
               <td class="num">
-                <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=item.product_id) }}">Edit</a>
+                <div class="row-actions">
+                  <a class="btn btn-sm" href="{{ url_for('movements.index', product_id=item.product_id) }}">History</a>
+                  <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=item.product_id) }}">Edit</a>
+                </div>
               </td>
             </tr>
           {% endfor %}

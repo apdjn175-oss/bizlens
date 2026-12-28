@@ -71,6 +71,15 @@
           <span class="field-hint">Alert trigger only (not a restock target). Leave blank to use the global default. Enter <code>0</code> to disable low-stock alerts while keeping out-of-stock alerts.</span>
           {% if errors.reorder_level %}<span class="field-error">{{ errors.reorder_level }}</span>{% endif %}
         </div>
+
+        {% if mode == 'edit' %}
+          <div class="field">
+            <label for="adjustment_note">Adjustment Note (Optional)</label>
+            <input id="adjustment_note" name="adjustment_note" type="text" maxlength="200" value="{{ form_data.adjustment_note }}" class="{% if errors.adjustment_note %}has-error{% endif %}" placeholder="e.g. Supplier delivery, damaged goods, cycle count">
+            <span class="field-hint">Saved in Inventory Movement History only if Stock Quantity changes.</span>
+            {% if errors.adjustment_note %}<span class="field-error">{{ errors.adjustment_note }}</span>{% endif %}
+          </div>
+        {% endif %}
       </div>
 
       <div class="form-actions">

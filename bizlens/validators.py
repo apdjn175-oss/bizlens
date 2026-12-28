@@ -12,6 +12,7 @@ from bizlens.calculations import HUNDRED, ZERO, round_money, round_pct
 from bizlens.config import (
     MAX_DEAD_STOCK_DAYS,
     MAX_MONEY_VALUE,
+    MAX_NOTE_LENGTH,
     MAX_QUANTITY,
     MAX_SKU_LENGTH,
     MAX_TEXT_LENGTH,
@@ -337,6 +338,14 @@ def validate_dead_stock_days(raw: Any, default: int = 90) -> tuple[int, str | No
     if err or value is None:
         return default, err
     return value, None
+
+
+def validate_note(raw: Any, field_label: str = "Adjustment note") -> tuple[str, str | None]:
+    """Validate an optional short movement note."""
+    text = _clean_text(raw)
+    if len(text) > MAX_NOTE_LENGTH:
+        return "", f"{field_label} cannot exceed {MAX_NOTE_LENGTH} characters."
+    return text, None
 
 
 def validate_reorder_threshold(raw: Any, default: int = 5) -> tuple[int, str | None]:

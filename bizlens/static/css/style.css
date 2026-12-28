@@ -884,6 +884,25 @@ tbody tr:hover {
   background: #dc2626;
 }
 
+/* Pagination */
+.pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.page-info {
+  font-size: 13px;
+}
+
+.btn-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
 /* Error Card */
 .error-card {
   max-width: 560px;

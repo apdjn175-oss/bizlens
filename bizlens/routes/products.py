@@ -53,7 +53,7 @@ from bizlens.db import (
     list_products,
     update_product,
 )
-from bizlens.validators import validate_product_form
+from bizlens.validators import validate_note, validate_product_form
 
 bp = Blueprint("products", __name__, url_prefix="/products")
 
@@ -248,14 +248,19 @@ def edit_view(product_id: int):
         "reorder_level": (
             "" if product.get("reorder_level") is None else str(product["reorder_level"])
         ),
+        "adjustment_note": "",
     }
 
     if request.method == "POST":
         form_data = {key: request.form.get(key, "").strip() for key in form_data}
         result = validate_product_form(request.form)
-        if result.is_valid:
+        adj_note, note_err = validate_note(request.form.get("adjustment_note"))
+        if note_err:
+            errors["adjustment_note"] = note_err
+
+        if result.is_valid and not note_err:
             try:
-                update_product(conn, product_id, **result.data)
+                update_product(conn, product_id, **result.data, adjustment_note=adj_note)
             except DuplicateSKUError as exc:
                 errors["sku"] = str(exc)
             except ProductNotFoundError:
@@ -269,7 +274,7 @@ def edit_view(product_id: int):
                 )
                 return redirect(url_for("products.list_view"))
         else:
-            errors = result.errors
+            errors = {**result.errors, **errors}
 
     return render_template(
         "product_form.html",

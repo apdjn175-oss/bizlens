@@ -1,0 +1,199 @@
+{% extends "base.html" %}
+{% block title %}Inventory Movement History{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Inventory Movement History</h1>
+    <p class="page-subtitle">Immutable audit log of stock changes recorded from sales, sale deletions, manual adjustments, opening stock, and CSV imports.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('stock_alerts.index') }}">Stock Alerts</a>
+    <a class="btn" href="{{ url_for('products.list_view') }}">Products</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <form class="filter-bar" method="get" action="{{ url_for('movements.index') }}">
+      <div class="field">
+        <label for="product_id">Product</label>
+        <select id="product_id" name="product_id">
+          <option value="">All products</option>
+          {% for p in products %}
+            <option value="{{ p.id }}" {% if product_id_input == (p.id | string) %}selected{% endif %}>
+              {{ p.sku }} — {{ p.name }}
+            </option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="reason">Reason</label>
+        <select id="reason" name="reason">
+          <option value="all" {% if reason_input == 'all' %}selected{% endif %}>All reasons</option>
+          {% for key, label in reason_labels.items() %}
+            <option value="{{ key }}" {% if reason_input == key %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="start">Start Date</label>
+        <input id="start" name="start" type="date" value="{{ start_input }}">
+      </div>
+
+      <div class="field">
+        <label for="end">End Date</label>
+        <input id="end" name="end" type="date" value="{{ end_input }}">
+      </div>
+
+      <div class="field">
+        <label for="q">Search</label>
+        <input id="q" name="q" type="search" value="{{ search }}" placeholder="SKU, name, or note...">
+      </div>
+
+      <div class="filter-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+        {% if has_active_filter %}
+          <a class="btn btn-sm" href="{{ url_for('movements.index') }}">Clear</a>
+        {% endif %}
+      </div>
+    </form>
+
+    {% if filter_errors %}
+      <br>
+      <div class="banner banner-error">
+        <strong>Invalid filter:</strong>
+        <ul class="compact-list">
+          {% for err in filter_errors %}
+            <li>{{ err }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  </div>
+</section>
+
+{% if not filter_errors and not has_any_movements %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No inventory movements recorded yet</h3>
+      <p>Stock changes are tracked automatically going forward whenever you record or delete a sale, adjust product stock, add a product with opening stock, or import positive stock via CSV. Existing historical records are not backfilled.</p>
+      <div class="header-actions">
+        <a class="btn btn-primary btn-sm" href="{{ url_for('sales.index') }}">Record Sale</a>
+        <a class="btn btn-sm" href="{{ url_for('products.list_view') }}">Manage Products</a>
+      </div>
+    </div>
+  </div>
+{% elif not filter_errors %}
+  <section class="kpi-grid" aria-label="Inventory movement summary">
+    <div class="kpi-card">
+      <div class="kpi-label">Movements</div>
+      <div class="kpi-value">{{ summary.total_movements }}</div>
+      <div class="kpi-meta">Matching current filters</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Units In</div>
+      <div class="kpi-value positive">+{{ summary.units_in }}</div>
+      <div class="kpi-meta">Added / restored</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Units Out</div>
+      <div class="kpi-value negative">-{{ summary.units_out }}</div>
+      <div class="kpi-meta">Sold / reduced</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Net Change</div>
+      <div class="kpi-value {% if summary.net_change < 0 %}negative{% elif summary.net_change > 0 %}positive{% endif %}">
+        {% if summary.net_change > 0 %}+{% endif %}{{ summary.net_change }}
+      </div>
+      <div class="kpi-meta">Units in &minus; units out</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Movement Log ({{ total_count }})</h2>
+      <span class="badge badge-neutral">Page {{ page }} of {{ total_pages }}</span>
+    </div>
+
+    {% if movements %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp (UTC)</th>
+              <th>Product</th>
+              <th>Reason</th>
+              <th class="num">Change</th>
+              <th class="num">Before &rarr; After</th>
+              <th>Note</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for m in movements %}
+              <tr>
+                <td class="mono">{{ m.created_at | replace('T', ' ') | replace('Z', '') }}</td>
+                <td>
+                  <div>{{ m.product_name }}</div>
+                  <div class="mono text-muted">{{ m.product_sku }}{% if m.product_id is none %} (deleted){% endif %}</div>
+                </td>
+                <td>
+                  {% if m.reason == 'sale' %}
+                    <span class="badge badge-info">Sale</span>
+                  {% elif m.reason == 'sale_deleted' %}
+                    <span class="badge badge-warning">Sale Deleted</span>
+                  {% elif m.reason == 'manual_adjustment' %}
+                    <span class="badge badge-neutral">Manual Adjustment</span>
+                  {% elif m.reason == 'csv_import' %}
+                    <span class="badge badge-success">CSV Import</span>
+                  {% elif m.reason == 'initial_stock' %}
+                    <span class="badge badge-success">Initial Stock</span>
+                  {% else %}
+                    <span class="badge badge-neutral">{{ m.reason }}</span>
+                  {% endif %}
+                </td>
+                <td class="num {% if m.quantity_change > 0 %}text-success{% else %}text-danger{% endif %}">
+                  {% if m.quantity_change > 0 %}+{% endif %}{{ m.quantity_change }}
+                </td>
+                <td class="num mono">{{ m.stock_before }} &rarr; <strong>{{ m.stock_after }}</strong></td>
+                <td>{{ m.note if m.note else '—' }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if total_pages > 1 %}
+        <div class="panel-body">
+          <nav class="pagination" aria-label="Movement history pagination">
+            <span class="page-info text-muted">
+              Showing page <strong>{{ page }}</strong> of <strong>{{ total_pages }}</strong> ({{ total_count }} total movement(s))
+            </span>
+            <div class="row-actions">
+              {% if page > 1 %}
+                <a class="btn btn-sm" href="{{ url_for('movements.index', product_id=product_id_input or None, reason=reason_input if reason_input != 'all' else None, start=start_input or None, end=end_input or None, q=search or None, page=page - 1) }}">&larr; Previous</a>
+              {% else %}
+                <span class="btn btn-sm btn-disabled" aria-disabled="true">&larr; Previous</span>
+              {% endif %}
+
+              {% if page < total_pages %}
+                <a class="btn btn-sm" href="{{ url_for('movements.index', product_id=product_id_input or None, reason=reason_input if reason_input != 'all' else None, start=start_input or None, end=end_input or None, q=search or None, page=page + 1) }}">Next &rarr;</a>
+              {% else %}
+                <span class="btn btn-sm btn-disabled" aria-disabled="true">Next &rarr;</span>
+              {% endif %}
+            </div>
+          </nav>
+        </div>
+      {% endif %}
+    {% else %}
+      <div class="empty-state">
+        <h3>No movements match your filters</h3>
+        <p>Try widening the date range or clearing the product, reason, or search filter.</p>
+        <a class="btn btn-sm" href="{{ url_for('movements.index') }}">Clear Filters</a>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}
