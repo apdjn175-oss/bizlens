@@ -43,6 +43,9 @@
             <a class="nav-link {% if request.endpoint in ('sales.index', 'sales.delete_view') %}active{% endif %}" href="{{ url_for('sales.index') }}">Sales</a>
           </li>
           <li>
+            <a class="nav-link {% if request.blueprint == 'profit_analytics' %}active{% endif %}" href="{{ url_for('profit_analytics.index') }}">Profit &amp; Margin</a>
+          </li>
+          <li>
             <a class="nav-link {% if request.blueprint == 'simulator' %}active{% endif %}" href="{{ url_for('simulator.index') }}">Discount Simulator</a>
           </li>
           <li>

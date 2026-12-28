@@ -1,0 +1,246 @@
+{% extends "base.html" %}
+{% block title %}Profit &amp; Margin Analytics{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Profit &amp; Margin Analytics</h1>
+    <p class="page-subtitle">Calculated strictly from unit costs saved at the time of sale. Changing a product's current cost never recalculates historical profit.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('sales.dashboard_view') }}">Sales Dashboard</a>
+    <a class="btn" href="{{ url_for('sales.index') }}">Sales History</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <form class="filter-bar" method="get" action="{{ url_for('profit_analytics.index') }}">
+      <input type="hidden" name="view" value="{{ view_filter }}">
+      <div class="field">
+        <label for="start">Start Date</label>
+        <input id="start" name="start" type="date" value="{{ start_input }}">
+      </div>
+      <div class="field">
+        <label for="end">End Date</label>
+        <input id="end" name="end" type="date" value="{{ end_input }}">
+      </div>
+      <div class="field">
+        <label for="q">Search Product</label>
+        <input id="q" name="q" type="search" value="{{ search }}" placeholder="SKU or name...">
+      </div>
+      <div class="filter-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+        {% if has_active_filter or search %}
+          <a class="btn btn-sm" href="{{ url_for('profit_analytics.index') }}">Clear</a>
+        {% endif %}
+      </div>
+    </form>
+
+    <div class="preset-links" aria-label="Quick date range presets">
+      <a class="tab-link {% if not has_active_filter %}active{% endif %}" href="{{ url_for('profit_analytics.index', view=view_filter, q=search) }}">All Time</a>
+      <a class="tab-link {% if start_input == presets.last_30_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=presets.last_30_start, end=presets.today, view=view_filter, q=search) }}">Last 30 Days</a>
+      <a class="tab-link {% if start_input == presets.last_90_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=presets.last_90_start, end=presets.today, view=view_filter, q=search) }}">Last 90 Days</a>
+      <a class="tab-link {% if start_input == presets.year_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=presets.year_start, end=presets.today, view=view_filter, q=search) }}">This Year</a>
+    </div>
+
+    {% if filter_errors %}
+      <br>
+      <div class="banner banner-error">
+        <strong>Invalid date filter:</strong>
+        <ul class="compact-list">
+          {% for err in filter_errors %}<li>{{ err }}</li>{% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  </div>
+</section>
+
+{% if not filter_errors and not has_any_sales %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No sales recorded yet</h3>
+      <p>Record a sale to analyze revenue, COGS, gross profit, and gross margin using saved sale-time costs.</p>
+      <a class="btn btn-primary" href="{{ url_for('sales.index') }}">Record First Sale</a>
+    </div>
+  </div>
+{% elif not filter_errors and report.total_orders == 0 %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No sales match this date range</h3>
+      <p>Try widening the date filter or switching back to All Time.</p>
+      <a class="btn btn-sm" href="{{ url_for('profit_analytics.index') }}">Show All Time</a>
+    </div>
+  </div>
+{% elif not filter_errors %}
+  {% if report.is_partial %}
+    <div class="banner banner-warning">
+      <strong>Partial profit calculation:</strong>
+      {{ report.excluded_orders }} sale(s) ({{ report.excluded_units }} unit(s), {{ report.excluded_revenue | money }} revenue) have missing or invalid saved unit costs and are <strong>excluded from COGS, Gross Profit, and Gross Margin</strong> — they are not treated as {{ 0 | money }}.
+    </div>
+    <br>
+  {% endif %}
+
+  <section class="kpi-grid" aria-label="Profit and margin KPIs">
+    <div class="kpi-card">
+      <div class="kpi-label">Revenue (All Sales)</div>
+      <div class="kpi-value">{{ report.total_revenue | money }}</div>
+      <div class="kpi-meta">
+        {{ report.total_orders }} sale(s) &middot; {{ report.total_units_sold }} unit(s)
+        {% if report.is_partial %}<br>Profit base: {{ report.known_cost_revenue | money }} ({{ report.known_cost_orders }} sale(s)){% endif %}
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">COGS (Known Cost)</div>
+      <div class="kpi-value">{{ report.total_cogs | money }}</div>
+      <div class="kpi-meta">
+        {{ report.known_cost_orders }} sale(s) with saved cost
+        {% if report.excluded_orders > 0 %} &middot; <span class="text-danger">{{ report.excluded_orders }} excluded</span>{% endif %}
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Gross Profit{% if report.is_partial %} (Known){% endif %}</div>
+      <div class="kpi-value {% if report.total_gross_profit < 0 %}negative{% elif report.total_gross_profit > 0 %}positive{% endif %}">
+        {{ report.total_gross_profit | money }}
+      </div>
+      <div class="kpi-meta">
+        {% if report.loss_orders > 0 %}<span class="text-danger">{{ report.loss_orders }} loss sale(s)</span>{% else %}No loss sales{% endif %}
+        {% if report.zero_revenue_orders > 0 %} &middot; {{ report.zero_revenue_orders }} zero-rev{% endif %}
+        {% if report.zero_cost_orders > 0 %} &middot; {{ report.zero_cost_orders }} zero-cost{% endif %}
+      </div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Gross Margin{% if report.is_partial %} (Known){% endif %}</div>
+      <div class="kpi-value {% if report.gross_margin_pct is not none and report.gross_margin_pct < 0 %}negative{% endif %}">
+        {{ report.gross_margin_pct | pct }}
+      </div>
+      <div class="kpi-meta">Gross profit &divide; known-cost revenue</div>
+    </div>
+  </section>
+
+  <div class="filter-tabs" role="navigation" aria-label="Filter breakdown view">
+    <a class="tab-link {% if view_filter == 'all' %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=start_input, end=end_input, view='all', q=search) }}">All Products ({{ report.product_breakdown | length }})</a>
+    <a class="tab-link {% if view_filter == 'loss' %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=start_input, end=end_input, view='loss', q=search) }}">With Loss Sales</a>
+    <a class="tab-link {% if view_filter == 'unknown_cost' %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=start_input, end=end_input, view='unknown_cost', q=search) }}">Unknown Cost ({{ report.excluded_orders }})</a>
+    <a class="tab-link {% if view_filter == 'zero_revenue' %}active{% endif %}" href="{{ url_for('profit_analytics.index', start=start_input, end=end_input, view='zero_revenue', q=search) }}">Zero Revenue ({{ report.zero_revenue_orders }})</a>
+  </div>
+
+  {% if unknown_sales %}
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Sales with Unknown Cost — Excluded from Profit ({{ unknown_sales | length }})</h2>
+        <span class="badge badge-danger">Cost unknown</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Sale #</th>
+              <th>Date</th>
+              <th>Product</th>
+              <th class="num">Qty</th>
+              <th class="num">Revenue</th>
+              <th>Unit Cost</th>
+              <th>Profit</th>
+              <th>Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for s in unknown_sales %}
+              <tr class="row-invalid">
+                <td class="mono">#{{ s.sale_id }}</td>
+                <td class="mono">{{ s.sale_date }}</td>
+                <td>
+                  <div>{{ s.name }}</div>
+                  <div class="mono text-muted">{{ s.sku }}</div>
+                </td>
+                <td class="num">{{ s.quantity }}</td>
+                <td class="num">{{ s.revenue | money }}</td>
+                <td class="text-danger">Unknown</td>
+                <td class="text-danger">Excluded</td>
+                <td>{{ s.missing_reason }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Product-Wise Profit Breakdown ({{ breakdown | length }})</h2>
+      <span class="badge badge-neutral">Sorted by gross profit</span>
+    </div>
+    {% if breakdown %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th class="num">Sales</th>
+              <th class="num">Units</th>
+              <th class="num">Total Revenue</th>
+              <th class="num">COGS (Known)</th>
+              <th class="num">Gross Profit</th>
+              <th class="num">Gross Margin</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in breakdown %}
+              <tr class="{% if p.has_unknown_costs %}row-duplicate{% endif %}">
+                <td>
+                  <div>{{ p.name }}</div>
+                  <div class="mono text-muted">{{ p.sku }}</div>
+                  {% if p.unknown_cost_orders > 0 %}
+                    <span class="badge badge-danger">{{ p.unknown_cost_orders }} unknown cost excluded</span>
+                  {% endif %}
+                  {% if p.zero_cost_orders > 0 %}
+                    <span class="badge badge-warning">{{ p.zero_cost_orders }} zero cost</span>
+                  {% endif %}
+                  {% if p.zero_revenue_orders > 0 %}
+                    <span class="badge badge-neutral">{{ p.zero_revenue_orders }} zero rev</span>
+                  {% endif %}
+                </td>
+                <td class="num">{{ p.total_orders }}</td>
+                <td class="num">{{ p.units_sold }}</td>
+                <td class="num">{{ p.revenue | money }}</td>
+                <td class="num">
+                  {% if p.known_cost_orders > 0 %}
+                    {{ p.cogs | money }}
+                  {% else %}
+                    <span class="text-danger">Unknown</span>
+                  {% endif %}
+                </td>
+                <td class="num {% if p.known_cost_orders > 0 and p.gross_profit < 0 %}text-danger{% elif p.known_cost_orders > 0 and p.gross_profit > 0 %}text-success{% endif %}">
+                  {% if p.known_cost_orders > 0 %}
+                    {{ p.gross_profit | money }}
+                  {% else %}
+                    <span class="text-danger">Excluded</span>
+                  {% endif %}
+                </td>
+                <td class="num">
+                  {% if p.known_cost_orders > 0 %}
+                    {{ p.gross_margin_pct | pct }}
+                  {% else %}
+                    N/A
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h3>No products match this filter</h3>
+        <p>Try switching view filter or clearing your search.</p>
+        <a class="btn btn-sm" href="{{ url_for('profit_analytics.index', start=start_input, end=end_input) }}">Show All Products</a>
+      </div>
+    {% endif %}
+  </section>
+{% endif %}
+{% endblock %}

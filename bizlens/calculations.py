@@ -1106,3 +1106,270 @@ def calculate_inventory_valuation(
         product_count=len(products),
         is_partial=(len(missing_items) > 0),
     )
+
+
+@dataclass(frozen=True)
+class UnknownCostSale:
+    """A recorded sale excluded from COGS/profit calculations due to missing saved cost."""
+
+    sale_id: int
+    sale_date: str
+    sku: str
+    name: str
+    quantity: int
+    actual_selling_price: Decimal | None
+    revenue: Decimal
+    missing_reason: str
+
+
+@dataclass(frozen=True)
+class ProductProfitMetric:
+    """Product-wise profit and margin rollup using only saved sale-time costs."""
+
+    sku: str
+    name: str
+    total_orders: int
+    units_sold: int
+    revenue: Decimal
+    known_cost_orders: int
+    known_cost_revenue: Decimal
+    cogs: Decimal
+    gross_profit: Decimal
+    gross_margin_pct: Decimal | None
+    unknown_cost_orders: int
+    unknown_cost_revenue: Decimal
+    zero_cost_orders: int
+    zero_revenue_orders: int
+    loss_orders: int
+
+    @property
+    def has_unknown_costs(self) -> bool:
+        return self.unknown_cost_orders > 0
+
+
+@dataclass(frozen=True)
+class ProfitMarginReport:
+    """Aggregate and product-wise Profit & Margin report using sale cost snapshots only."""
+
+    total_orders: int
+    total_units_sold: int
+    total_revenue: Decimal
+    known_cost_orders: int
+    known_cost_units: int
+    known_cost_revenue: Decimal
+    total_cogs: Decimal
+    total_gross_profit: Decimal
+    gross_margin_pct: Decimal | None
+    excluded_orders: int
+    excluded_units: int
+    excluded_revenue: Decimal
+    zero_cost_orders: int
+    zero_revenue_orders: int
+    loss_orders: int
+    product_breakdown: list[ProductProfitMetric]
+    unknown_cost_sales: list[UnknownCostSale]
+    is_partial: bool
+
+
+def calculate_profit_margin_analytics(
+    sales: Sequence[Mapping[str, Any]],
+) -> ProfitMarginReport:
+    """Calculate revenue, COGS, gross profit, and gross margin strictly from saved sale costs.
+
+    Never reads or falls back to a product's current cost. Any sale missing a
+    valid saved ``unit_purchase_cost`` or ``unit_extra_cost`` is marked unknown,
+    excluded from COGS/profit/margin math, and reported in ``unknown_cost_sales``.
+    """
+    if not sales:
+        return ProfitMarginReport(
+            total_orders=0,
+            total_units_sold=0,
+            total_revenue=ZERO,
+            known_cost_orders=0,
+            known_cost_units=0,
+            known_cost_revenue=ZERO,
+            total_cogs=ZERO,
+            total_gross_profit=ZERO,
+            gross_margin_pct=None,
+            excluded_orders=0,
+            excluded_units=0,
+            excluded_revenue=ZERO,
+            zero_cost_orders=0,
+            zero_revenue_orders=0,
+            loss_orders=0,
+            product_breakdown=[],
+            unknown_cost_sales=[],
+            is_partial=False,
+        )
+
+    total_revenue = ZERO
+    total_units = 0
+    known_orders = 0
+    known_units = 0
+    known_revenue = ZERO
+    total_cogs = ZERO
+    excluded_orders = 0
+    excluded_units = 0
+    excluded_revenue = ZERO
+    zero_cost_orders = 0
+    zero_revenue_orders = 0
+    loss_orders = 0
+
+    buckets: dict[str, dict[str, Any]] = {}
+    unknown_sales: list[UnknownCostSale] = []
+
+    for sale in sales:
+        qty = int(sale["quantity"])
+        sku = str(sale["product_sku"]).strip().upper()
+        name = str(sale["product_name"]).strip()
+        sale_date = str(sale["sale_date"]).strip()
+        sale_id = int(sale.get("id", 0))
+
+        s_price, s_missing = _parse_optional_cost(sale.get("actual_selling_price"))
+        rev = round_money(s_price * qty) if not s_missing and s_price is not None else ZERO
+
+        p_cost, p_missing = _parse_optional_cost(sale.get("unit_purchase_cost"))
+        e_cost, e_missing = _parse_optional_cost(sale.get("unit_extra_cost"))
+
+        total_units += qty
+        total_revenue += rev
+        is_zero_rev = rev == ZERO
+        if is_zero_rev:
+            zero_revenue_orders += 1
+
+        bucket = buckets.get(sku)
+        if bucket is None:
+            bucket = {
+                "sku": sku,
+                "name": name,
+                "total_orders": 0,
+                "units_sold": 0,
+                "revenue": ZERO,
+                "known_cost_orders": 0,
+                "known_cost_revenue": ZERO,
+                "cogs": ZERO,
+                "unknown_cost_orders": 0,
+                "unknown_cost_revenue": ZERO,
+                "zero_cost_orders": 0,
+                "zero_revenue_orders": 0,
+                "loss_orders": 0,
+            }
+            buckets[sku] = bucket
+
+        bucket["total_orders"] += 1
+        bucket["units_sold"] += qty
+        bucket["revenue"] += rev
+        if is_zero_rev:
+            bucket["zero_revenue_orders"] += 1
+
+        if p_missing or e_missing or s_missing:
+            reasons: list[str] = []
+            if s_missing:
+                reasons.append("Missing or invalid selling price")
+            if p_missing:
+                reasons.append("Missing saved purchase cost")
+            if e_missing:
+                reasons.append("Missing saved extra cost")
+            excluded_orders += 1
+            excluded_units += qty
+            excluded_revenue += rev
+            bucket["unknown_cost_orders"] += 1
+            bucket["unknown_cost_revenue"] += rev
+            unknown_sales.append(
+                UnknownCostSale(
+                    sale_id=sale_id,
+                    sale_date=sale_date,
+                    sku=sku,
+                    name=name,
+                    quantity=qty,
+                    actual_selling_price=s_price,
+                    revenue=rev,
+                    missing_reason="; ".join(reasons),
+                )
+            )
+            continue
+
+        assert p_cost is not None and e_cost is not None
+        unit_cost = round_money(p_cost + e_cost)
+        line_cogs = round_money(unit_cost * qty)
+        line_profit = round_money(rev - line_cogs)
+
+        known_orders += 1
+        known_units += qty
+        known_revenue += rev
+        total_cogs += line_cogs
+
+        bucket["known_cost_orders"] += 1
+        bucket["known_cost_revenue"] += rev
+        bucket["cogs"] += line_cogs
+
+        if unit_cost == ZERO:
+            zero_cost_orders += 1
+            bucket["zero_cost_orders"] += 1
+        if line_profit < ZERO:
+            loss_orders += 1
+            bucket["loss_orders"] += 1
+
+    total_revenue = round_money(total_revenue)
+    known_revenue = round_money(known_revenue)
+    total_cogs = round_money(total_cogs)
+    total_profit = round_money(known_revenue - total_cogs)
+    excluded_revenue = round_money(excluded_revenue)
+
+    breakdown: list[ProductProfitMetric] = []
+    for b in buckets.values():
+        b_rev = round_money(b["revenue"])
+        b_known_rev = round_money(b["known_cost_revenue"])
+        b_cogs = round_money(b["cogs"])
+        b_profit = round_money(b_known_rev - b_cogs)
+        b_unknown_rev = round_money(b["unknown_cost_revenue"])
+        b_margin = (
+            calculate_margin_pct(b_known_rev, b_profit)
+            if b["known_cost_orders"] > 0
+            else None
+        )
+        breakdown.append(
+            ProductProfitMetric(
+                sku=b["sku"],
+                name=b["name"],
+                total_orders=b["total_orders"],
+                units_sold=b["units_sold"],
+                revenue=b_rev,
+                known_cost_orders=b["known_cost_orders"],
+                known_cost_revenue=b_known_rev,
+                cogs=b_cogs,
+                gross_profit=b_profit,
+                gross_margin_pct=b_margin,
+                unknown_cost_orders=b["unknown_cost_orders"],
+                unknown_cost_revenue=b_unknown_rev,
+                zero_cost_orders=b["zero_cost_orders"],
+                zero_revenue_orders=b["zero_revenue_orders"],
+                loss_orders=b["loss_orders"],
+            )
+        )
+
+    breakdown.sort(key=lambda item: (-item.gross_profit, -item.revenue, item.sku))
+    unknown_sales.sort(key=lambda s: (s.sale_date, s.sale_id), reverse=True)
+
+    return ProfitMarginReport(
+        total_orders=len(sales),
+        total_units_sold=total_units,
+        total_revenue=total_revenue,
+        known_cost_orders=known_orders,
+        known_cost_units=known_units,
+        known_cost_revenue=known_revenue,
+        total_cogs=total_cogs,
+        total_gross_profit=total_profit,
+        gross_margin_pct=(
+            calculate_margin_pct(known_revenue, total_profit) if known_orders > 0 else None
+        ),
+        excluded_orders=excluded_orders,
+        excluded_units=excluded_units,
+        excluded_revenue=excluded_revenue,
+        zero_cost_orders=zero_cost_orders,
+        zero_revenue_orders=zero_revenue_orders,
+        loss_orders=loss_orders,
+        product_breakdown=breakdown,
+        unknown_cost_sales=unknown_sales,
+        is_partial=(excluded_orders > 0),
+    )
