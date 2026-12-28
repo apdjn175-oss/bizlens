@@ -98,16 +98,14 @@ code {
 }
 
 .brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   border-radius: 6px;
-  background: var(--primary);
-  color: #ffffff;
-  font-size: 14px;
-  font-weight: 700;
+  background: #ffffff;
+  padding: 2px;
+  object-fit: contain;
 }
 
 .brand-sub {
@@ -171,6 +169,12 @@ code {
   padding: 12px 16px;
   background: var(--sidebar-bg);
   color: #ffffff;
+}
+
+.mobile-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .menu-toggle {

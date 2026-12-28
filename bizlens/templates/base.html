@@ -4,19 +4,23 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}BizLens{% endblock %} — BizLens</title>
+  <link rel="icon" type="image/png" href="{{ url_for('static', filename='img/favicon.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
   <div class="app-shell">
     <div class="mobile-topbar">
-      <strong>BizLens</strong>
+      <div class="mobile-brand">
+        <img class="brand-mark" src="{{ url_for('static', filename='img/logo-mark.png') }}" alt="" width="28" height="28">
+        <strong>BizLens</strong>
+      </div>
       <button type="button" class="menu-toggle" data-menu-toggle aria-expanded="false" aria-controls="main-sidebar">Menu</button>
     </div>
 
     <aside class="sidebar" id="main-sidebar" data-sidebar>
       <div class="brand">
         <div class="brand-name">
-          <span class="brand-mark" aria-hidden="true">B</span>
+          <img class="brand-mark" src="{{ url_for('static', filename='img/logo-mark.png') }}" alt="" width="28" height="28">
           <span>BizLens</span>
         </div>
         <div class="brand-sub">Offline Profit &amp; Inventory Helper</div>
