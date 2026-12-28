@@ -870,3 +870,239 @@ def calculate_stock_alerts(
         healthy_count=healthy_count,
         total_alert_count=out_count + low_count,
     )
+
+
+@dataclass(frozen=True)
+class ValuationItem:
+    """Stock valuation record for a single product using manual unit costs."""
+
+    product_id: int
+    sku: str
+    name: str
+    stock_quantity: int
+    purchase_cost: Decimal | None
+    extra_cost_per_unit: Decimal | None
+    unit_cost: Decimal | None
+    selling_price: Decimal | None
+    stock_value: Decimal | None
+    retail_value: Decimal | None
+    share_of_total_pct: Decimal | None
+    cost_status: str  # "valued", "zero_cost", or "missing_cost"
+    missing_reason: str
+
+
+@dataclass(frozen=True)
+class InventoryValuationReport:
+    """Complete inventory valuation report separating missing-cost SKUs."""
+
+    valued_items: list[ValuationItem]
+    missing_cost_items: list[ValuationItem]
+    total_inventory_value: Decimal
+    total_purchase_cost_value: Decimal
+    total_extra_cost_value: Decimal
+    total_retail_value: Decimal
+    total_stock_units: int
+    valued_units: int
+    missing_cost_units: int
+    zero_cost_count: int
+    out_of_stock_count: int
+    product_count: int
+    is_partial: bool
+
+
+def _parse_optional_cost(raw: Any) -> tuple[Decimal | None, bool]:
+    """Parse a cost value safely without silently turning missing data into zero.
+
+    Returns ``(rounded_decimal, is_missing_or_invalid)``.
+    """
+    if raw is None:
+        return None, True
+    if isinstance(raw, bool):
+        return None, True
+    if isinstance(raw, float):
+        return None, True
+    if isinstance(raw, Decimal):
+        if not raw.is_finite() or raw < ZERO:
+            return None, True
+        return round_money(raw), False
+    if isinstance(raw, int):
+        dec = Decimal(raw)
+        if dec < ZERO:
+            return None, True
+        return round_money(dec), False
+    text = str(raw).strip()
+    if not text:
+        return None, True
+    try:
+        dec = Decimal(text)
+    except InvalidOperation:
+        return None, True
+    if not dec.is_finite() or dec < ZERO:
+        return None, True
+    return round_money(dec), False
+
+
+def calculate_inventory_valuation(
+    products: Sequence[Mapping[str, Any]],
+) -> InventoryValuationReport:
+    """Calculate stock value = stock_quantity * (purchase_cost + extra_cost_per_unit).
+
+    Products with missing or invalid costs are flagged separately with
+    ``stock_value = None`` and are NEVER silently treated as zero or summed into
+    ``total_inventory_value``.
+    """
+    if not products:
+        return InventoryValuationReport(
+            valued_items=[],
+            missing_cost_items=[],
+            total_inventory_value=ZERO,
+            total_purchase_cost_value=ZERO,
+            total_extra_cost_value=ZERO,
+            total_retail_value=ZERO,
+            total_stock_units=0,
+            valued_units=0,
+            missing_cost_units=0,
+            zero_cost_count=0,
+            out_of_stock_count=0,
+            product_count=0,
+            is_partial=False,
+        )
+
+    raw_valued: list[ValuationItem] = []
+    missing_items: list[ValuationItem] = []
+
+    total_value = ZERO
+    total_purchase_value = ZERO
+    total_extra_value = ZERO
+    total_retail_value = ZERO
+    total_units = 0
+    valued_units = 0
+    missing_units = 0
+    zero_cost_count = 0
+    out_of_stock_count = 0
+
+    for prod in products:
+        pid = int(prod["id"])
+        sku = str(prod["sku"])
+        name = str(prod["name"])
+        qty = int(prod["stock_quantity"])
+        total_units += qty
+        if qty == 0:
+            out_of_stock_count += 1
+
+        p_cost, p_missing = _parse_optional_cost(prod.get("purchase_cost"))
+        e_cost, e_missing = _parse_optional_cost(prod.get("extra_cost_per_unit"))
+        s_price, s_missing = _parse_optional_cost(prod.get("selling_price"))
+        retail_val = round_money(s_price * qty) if not s_missing and s_price is not None else None
+        if retail_val is not None:
+            total_retail_value += retail_val
+
+        if p_missing or e_missing:
+            reasons: list[str] = []
+            if p_missing:
+                reasons.append("Missing or invalid purchase cost")
+            if e_missing:
+                reasons.append("Missing or invalid extra cost per unit")
+            missing_units += qty
+            missing_items.append(
+                ValuationItem(
+                    product_id=pid,
+                    sku=sku,
+                    name=name,
+                    stock_quantity=qty,
+                    purchase_cost=p_cost,
+                    extra_cost_per_unit=e_cost,
+                    unit_cost=None,
+                    selling_price=s_price,
+                    stock_value=None,
+                    retail_value=retail_val,
+                    share_of_total_pct=None,
+                    cost_status="missing_cost",
+                    missing_reason="; ".join(reasons),
+                )
+            )
+            continue
+
+        assert p_cost is not None and e_cost is not None
+        unit_cost = round_money(p_cost + e_cost)
+        stock_val = round_money(unit_cost * qty)
+        p_val = round_money(p_cost * qty)
+        e_val = round_money(e_cost * qty)
+
+        total_value += stock_val
+        total_purchase_value += p_val
+        total_extra_value += e_val
+        valued_units += qty
+
+        if unit_cost == ZERO:
+            cost_status = "zero_cost"
+            zero_cost_count += 1
+        else:
+            cost_status = "valued"
+
+        raw_valued.append(
+            ValuationItem(
+                product_id=pid,
+                sku=sku,
+                name=name,
+                stock_quantity=qty,
+                purchase_cost=p_cost,
+                extra_cost_per_unit=e_cost,
+                unit_cost=unit_cost,
+                selling_price=s_price,
+                stock_value=stock_val,
+                retail_value=retail_val,
+                share_of_total_pct=None,
+                cost_status=cost_status,
+                missing_reason="",
+            )
+        )
+
+    total_value = round_money(total_value)
+    total_purchase_value = round_money(total_purchase_value)
+    total_extra_value = round_money(total_extra_value)
+    total_retail_value = round_money(total_retail_value)
+
+    # Populate each valued product's percentage share of known inventory value
+    valued_items: list[ValuationItem] = []
+    for item in raw_valued:
+        if total_value > ZERO and item.stock_value is not None:
+            share = round_pct((item.stock_value / total_value) * HUNDRED)
+        else:
+            share = None
+        valued_items.append(
+            ValuationItem(
+                product_id=item.product_id,
+                sku=item.sku,
+                name=item.name,
+                stock_quantity=item.stock_quantity,
+                purchase_cost=item.purchase_cost,
+                extra_cost_per_unit=item.extra_cost_per_unit,
+                unit_cost=item.unit_cost,
+                selling_price=item.selling_price,
+                stock_value=item.stock_value,
+                retail_value=item.retail_value,
+                share_of_total_pct=share,
+                cost_status=item.cost_status,
+                missing_reason=item.missing_reason,
+            )
+        )
+
+    valued_items.sort(key=lambda i: (-(i.stock_value or ZERO), -i.stock_quantity, i.sku.lower()))
+    missing_items.sort(key=lambda i: (-i.stock_quantity, i.sku.lower()))
+
+    return InventoryValuationReport(
+        valued_items=valued_items,
+        missing_cost_items=missing_items,
+        total_inventory_value=total_value,
+        total_purchase_cost_value=total_purchase_value,
+        total_extra_cost_value=total_extra_value,
+        total_retail_value=total_retail_value,
+        total_stock_units=total_units,
+        valued_units=valued_units,
+        missing_cost_units=missing_units,
+        zero_cost_count=zero_cost_count,
+        out_of_stock_count=out_of_stock_count,
+        product_count=len(products),
+        is_partial=(len(missing_items) > 0),
+    )

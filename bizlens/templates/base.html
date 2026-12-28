@@ -55,6 +55,9 @@
             <a class="nav-link {% if request.blueprint == 'movements' %}active{% endif %}" href="{{ url_for('movements.index') }}">Stock History</a>
           </li>
           <li>
+            <a class="nav-link {% if request.blueprint == 'valuation' %}active{% endif %}" href="{{ url_for('valuation.index') }}">Valuation</a>
+          </li>
+          <li>
             <a class="nav-link {% if request.blueprint == 'insights' %}active{% endif %}" href="{{ url_for('insights.index') }}">Insights</a>
           </li>
         </ul>

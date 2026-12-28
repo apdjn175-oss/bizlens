@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% block title %}Inventory Valuation{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Inventory Valuation</h1>
+    <p class="page-subtitle">Current stock quantity &times; manually maintained landed unit cost (purchase cost + extra cost per unit).</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.list_view') }}">Manage Products</a>
+    <a class="btn" href="{{ url_for('dead_stock.index') }}">Dead Stock</a>
+  </div>
+</div>
+
+{% if report.product_count == 0 %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No products to value yet</h3>
+      <p>Add products with manual unit costs and stock quantities to calculate total inventory value and a product-wise breakdown.</p>
+      <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">Add First Product</a>
+    </div>
+  </div>
+{% else %}
+  {% if report.is_partial %}
+    <div class="banner banner-warning">
+      <strong>Partial valuation:</strong>
+      {{ report.missing_cost_items | length }} product(s) ({{ report.missing_cost_units }} unit(s)) have missing or invalid costs and are <strong>excluded from Total Inventory Value</strong> — they are not counted as {{ 0 | money }}.
+      Review the <strong>Missing Cost</strong> section below.
+    </div>
+    <br>
+  {% endif %}
+
+  <section class="kpi-grid" aria-label="Inventory valuation summary">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Inventory Value{% if report.is_partial %} (Known){% endif %}</div>
+      <div class="kpi-value">{{ report.total_inventory_value | money }}</div>
+      <div class="kpi-meta">{{ report.valued_units }} valued unit(s) across {{ report.valued_items | length }} SKU(s)</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Purchase Cost Portion</div>
+      <div class="kpi-value">{{ report.total_purchase_cost_value | money }}</div>
+      <div class="kpi-meta">Extra unit costs: {{ report.total_extra_cost_value | money }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Missing Cost SKUs</div>
+      <div class="kpi-value {% if report.missing_cost_items %}negative{% endif %}">{{ report.missing_cost_items | length }}</div>
+      <div class="kpi-meta">{{ report.missing_cost_units }} unit(s) excluded from total</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Zero-Cost SKUs</div>
+      <div class="kpi-value {% if report.zero_cost_count > 0 %}text-warning{% endif %}">{{ report.zero_cost_count }}</div>
+      <div class="kpi-meta">Explicitly set to {{ 0 | money }} &middot; {{ report.out_of_stock_count }} out of stock</div>
+    </div>
+  </section>
+
+  <div class="filter-tabs" role="navigation" aria-label="Filter inventory valuation">
+    <a class="tab-link {% if status_filter == 'all' %}active{% endif %}" href="{{ url_for('valuation.index', status='all', q=search) }}">All ({{ report.product_count }})</a>
+    <a class="tab-link {% if status_filter == 'valued' %}active{% endif %}" href="{{ url_for('valuation.index', status='valued', q=search) }}">Valued ({{ report.valued_items | length }})</a>
+    <a class="tab-link {% if status_filter == 'missing_cost' %}active{% endif %}" href="{{ url_for('valuation.index', status='missing_cost', q=search) }}">Missing Cost ({{ report.missing_cost_items | length }})</a>
+    <a class="tab-link {% if status_filter == 'zero_cost' %}active{% endif %}" href="{{ url_for('valuation.index', status='zero_cost', q=search) }}">Zero Cost ({{ report.zero_cost_count }})</a>
+    <a class="tab-link {% if status_filter == 'in_stock' %}active{% endif %}" href="{{ url_for('valuation.index', status='in_stock', q=search) }}">In Stock Only</a>
+  </div>
+
+  {% if missing_items or status_filter == 'missing_cost' %}
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Missing or Invalid Costs — Excluded from Total ({{ missing_items | length }})</h2>
+        <span class="badge badge-danger">Needs cost review</span>
+      </div>
+      {% if missing_items %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product</th>
+                <th class="num">Stock Qty</th>
+                <th class="num">Purchase Cost</th>
+                <th class="num">Extra / Unit</th>
+                <th class="num">Stock Value</th>
+                <th>Issue</th>
+                <th class="num">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in missing_items %}
+                <tr class="row-invalid">
+                  <td class="mono">{{ item.sku }}</td>
+                  <td>{{ item.name }}</td>
+                  <td class="num">{{ item.stock_quantity }}</td>
+                  <td class="num">{{ item.purchase_cost | money if item.purchase_cost is not none else 'Missing' }}</td>
+                  <td class="num">{{ item.extra_cost_per_unit | money if item.extra_cost_per_unit is not none else 'Missing' }}</td>
+                  <td class="num text-danger">Not valued</td>
+                  <td>{{ item.missing_reason }}</td>
+                  <td class="num">
+                    <a class="btn btn-primary btn-sm" href="{{ url_for('products.edit_view', product_id=item.product_id) }}">Set Cost</a>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <h3>No products with missing costs</h3>
+          <p>Every product matching your filter has valid manual purchase and extra costs recorded.</p>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  {% if status_filter != 'missing_cost' %}
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Product-Wise Breakdown ({{ valued_items | length }})</h2>
+        <form class="toolbar" method="get" action="{{ url_for('valuation.index') }}">
+          <input type="hidden" name="status" value="{{ status_filter }}">
+          <input type="search" name="q" value="{{ search }}" placeholder="Search SKU or name..." aria-label="Search SKU or name">
+          <button type="submit" class="btn btn-sm">Search</button>
+          {% if search %}
+            <a class="btn btn-sm" href="{{ url_for('valuation.index', status=status_filter) }}">Clear</a>
+          {% endif %}
+        </form>
+      </div>
+
+      {% if valued_items %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Product</th>
+                <th class="num">Stock Qty</th>
+                <th class="num">Purchase Cost</th>
+                <th class="num">Extra / Unit</th>
+                <th class="num">Landed Unit Cost</th>
+                <th class="num">Stock Value</th>
+                <th class="num">Share</th>
+                <th class="num">Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for item in valued_items %}
+                <tr class="{% if item.cost_status == 'zero_cost' %}row-duplicate{% endif %}">
+                  <td class="mono">{{ item.sku }}</td>
+                  <td>
+                    <div>{{ item.name }}</div>
+                    {% if item.cost_status == 'zero_cost' %}
+                      <span class="badge badge-warning">Explicit zero cost</span>
+                    {% elif item.stock_quantity == 0 %}
+                      <span class="badge badge-neutral">Out of stock</span>
+                    {% endif %}
+                  </td>
+                  <td class="num">{{ item.stock_quantity }}</td>
+                  <td class="num">{{ item.purchase_cost | money }}</td>
+                  <td class="num">{{ item.extra_cost_per_unit | money }}</td>
+                  <td class="num">{{ item.unit_cost | money }}</td>
+                  <td class="num"><strong>{{ item.stock_value | money }}</strong></td>
+                  <td class="num">{{ item.share_of_total_pct | pct if item.share_of_total_pct is not none else '—' }}</td>
+                  <td class="num">
+                    <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=item.product_id) }}">Edit</a>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <h3>No matching products</h3>
+          <p>Try clearing your filter or search query.</p>
+          <a class="btn btn-sm" href="{{ url_for('valuation.index') }}">Show All</a>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endif %}
+{% endblock %}
