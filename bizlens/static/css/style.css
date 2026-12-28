@@ -757,6 +757,29 @@ tbody tr:hover {
   font-size: 13px;
 }
 
+/* CSV Import Preview */
+.row-invalid {
+  background: var(--danger-bg);
+}
+
+.row-duplicate {
+  background: var(--warning-bg);
+}
+
+.row-invalid:hover {
+  background: #fee4e2;
+}
+
+.row-duplicate:hover {
+  background: #fef0c7;
+}
+
+.compact-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+
 /* Error Card */
 .error-card {
   max-width: 560px;

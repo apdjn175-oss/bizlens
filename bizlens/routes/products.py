@@ -1,23 +1,152 @@
-"""Product management routes (list, add, edit, delete)."""
+"""Product management routes (list, add, edit, delete, CSV import/export)."""
 
 from __future__ import annotations
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+import hmac
+import json
+import re
+import secrets
+import time
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from flask import (
+    Blueprint,
+    Response,
+    current_app,
+    flash,
+    redirect,
+    render_template,
+    request,
+    session,
+    url_for,
+)
 
 from bizlens import get_db
 from bizlens.calculations import calculate_product_metrics, to_decimal
+from bizlens.config import (
+    CSV_PREVIEW_TTL_SECONDS,
+    MAX_CSV_ROWS,
+    MAX_CSV_UPLOAD_BYTES,
+)
+from bizlens.csv_io import (
+    PRODUCT_CSV_COLUMNS,
+    REQUIRED_COLUMNS,
+    export_products_csv,
+    parse_and_validate_products_csv,
+    sample_products_csv,
+)
 from bizlens.db import (
     DuplicateSKUError,
     ProductNotFoundError,
     create_product,
+    create_products_bulk,
     delete_product,
     get_product,
+    list_existing_skus,
     list_products,
     update_product,
 )
 from bizlens.validators import validate_product_form
 
 bp = Blueprint("products", __name__, url_prefix="/products")
+
+_PREVIEW_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
+_SESSION_PREVIEW_KEY = "_csv_preview_token"
+
+
+def _preview_dir() -> Path:
+    base = Path(current_app.config["DATABASE_PATH"]).resolve().parent / "csv_previews"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def _cleanup_expired_previews(directory: Path, ttl_seconds: int) -> None:
+    cutoff = time.time() - ttl_seconds
+    for path in directory.glob("*.json"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+def _delete_preview(token: str | None) -> None:
+    if not token or not _PREVIEW_TOKEN_RE.fullmatch(token):
+        return
+    directory = _preview_dir().resolve()
+    target = (directory / f"{token}.json").resolve()
+    if target.parent != directory:
+        return
+    target.unlink(missing_ok=True)
+
+
+def _save_preview(rows: list[dict[str, Any]]) -> str:
+    old_token = session.pop(_SESSION_PREVIEW_KEY, None)
+    _delete_preview(old_token)
+
+    directory = _preview_dir().resolve()
+    ttl = int(current_app.config.get("CSV_PREVIEW_TTL_SECONDS", CSV_PREVIEW_TTL_SECONDS))
+    _cleanup_expired_previews(directory, ttl)
+
+    token = secrets.token_urlsafe(32)
+    target = (directory / f"{token}.json").resolve()
+    if target.parent != directory:
+        raise ValueError("Invalid preview storage path.")
+
+    payload = {"created_at": time.time(), "rows": rows}
+    target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    session[_SESSION_PREVIEW_KEY] = token
+    return token
+
+
+def _consume_preview(form_token: str) -> list[dict[str, Any]] | None:
+    session_token = session.get(_SESSION_PREVIEW_KEY)
+    if (
+        not session_token
+        or not isinstance(session_token, str)
+        or not form_token
+        or not _PREVIEW_TOKEN_RE.fullmatch(form_token)
+        or not hmac.compare_digest(session_token, form_token)
+    ):
+        return None
+
+    session.pop(_SESSION_PREVIEW_KEY, None)
+    directory = _preview_dir().resolve()
+    target = (directory / f"{form_token}.json").resolve()
+    if target.parent != directory or not target.is_file():
+        return None
+
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        target.unlink(missing_ok=True)
+        return None
+    finally:
+        target.unlink(missing_ok=True)
+
+    ttl = int(current_app.config.get("CSV_PREVIEW_TTL_SECONDS", CSV_PREVIEW_TTL_SECONDS))
+    created_at = float(raw.get("created_at", 0))
+    if time.time() - created_at > ttl:
+        return None
+
+    rows = raw.get("rows")
+    if not isinstance(rows, list) or not rows:
+        return None
+    return rows
+
+
+def _csv_download_response(content: str, filename: str) -> Response:
+    return Response(
+        content.encode("utf-8"),
+        status=200,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @bp.route("/")
@@ -137,3 +266,116 @@ def delete_view(product_id: int):
             "success",
         )
     return redirect(url_for("products.list_view"))
+
+
+@bp.route("/sample-csv")
+def sample_csv_view():
+    """Download a fictional sample product CSV template."""
+    return _csv_download_response(sample_products_csv(), "bizlens-sample-products.csv")
+
+
+@bp.route("/export")
+def export_csv_view():
+    """Export all catalog products as a spreadsheet-safe UTF-8 CSV."""
+    conn = get_db()
+    products = list_products(conn)
+    return _csv_download_response(export_products_csv(products), "bizlens-products.csv")
+
+
+@bp.route("/import", methods=["GET", "POST"])
+def import_csv_view():
+    """Upload a product CSV and preview valid rows, duplicates, and errors before saving."""
+    max_bytes = int(current_app.config.get("MAX_CSV_UPLOAD_BYTES", MAX_CSV_UPLOAD_BYTES))
+    max_rows = int(current_app.config.get("MAX_CSV_ROWS", MAX_CSV_ROWS))
+    max_kb = max_bytes // 1024
+
+    preview = None
+    preview_token = ""
+    upload_error: str | None = None
+
+    if request.method == "POST":
+        # Clear any previously staged preview whenever a new upload is attempted
+        old_token = session.pop(_SESSION_PREVIEW_KEY, None)
+        _delete_preview(old_token)
+
+        uploaded = request.files.get("csv_file")
+        if uploaded is None or not uploaded.filename or not uploaded.filename.strip():
+            upload_error = "Please select a .csv file to upload."
+        elif not uploaded.filename.strip().lower().endswith(".csv"):
+            upload_error = "Only .csv files are accepted."
+        else:
+            raw_bytes = uploaded.stream.read(max_bytes + 1)
+            conn = get_db()
+            existing_skus = list_existing_skus(conn)
+            preview = parse_and_validate_products_csv(
+                raw_bytes,
+                existing_skus,
+                max_bytes=max_bytes,
+                max_rows=max_rows,
+            )
+            if preview.can_import:
+                preview_token = _save_preview(preview.valid_payload)
+
+    return render_template(
+        "products_import.html",
+        preview=preview,
+        preview_token=preview_token,
+        upload_error=upload_error,
+        columns=PRODUCT_CSV_COLUMNS,
+        required_columns=REQUIRED_COLUMNS,
+        max_kb=max_kb,
+        max_rows=max_rows,
+    )
+
+
+@bp.route("/import/confirm", methods=["POST"])
+def import_csv_confirm_view():
+    """Commit a previously validated CSV preview atomically inside one transaction."""
+    form_token = request.form.get("preview_token", "").strip()
+    rows = _consume_preview(form_token)
+    if rows is None:
+        flash(
+            "Import preview expired or is invalid. Please upload the CSV again.",
+            "error",
+        )
+        return redirect(url_for("products.import_csv_view"))
+
+    products_to_insert: list[dict[str, Any]] = []
+    for row in rows:
+        validation = validate_product_form(row)
+        if not validation.is_valid:
+            flash(
+                "Import cancelled because one or more staged rows failed validation. "
+                "No products were saved.",
+                "error",
+            )
+            return redirect(url_for("products.import_csv_view"))
+        products_to_insert.append(
+            {
+                "sku": validation.data["sku"],
+                "name": validation.data["name"],
+                "purchase_cost": Decimal(validation.data["purchase_cost"]),
+                "selling_price": Decimal(validation.data["selling_price"]),
+                "extra_cost_per_unit": Decimal(validation.data["extra_cost_per_unit"]),
+                "stock_quantity": int(validation.data["stock_quantity"]),
+            }
+        )
+
+    conn = get_db()
+    try:
+        imported_count = create_products_bulk(conn, products_to_insert)
+    except DuplicateSKUError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("products.import_csv_view"))
+
+    flash(f"Successfully imported {imported_count} product(s) from CSV.", "success")
+    return redirect(url_for("products.list_view"))
+
+
+@bp.route("/import/cancel", methods=["POST"])
+def import_csv_cancel_view():
+    """Discard a staged CSV import preview without saving any records."""
+    old_token = session.pop(_SESSION_PREVIEW_KEY, None)
+    _delete_preview(old_token)
+    flash("CSV import cancelled. No products were saved.", "info")
+    return redirect(url_for("products.import_csv_view"))

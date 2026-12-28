@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% block title %}Import Products (CSV){% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Import Products (CSV)</h1>
+    <p class="page-subtitle">Upload a UTF-8 CSV to preview valid rows, duplicate SKUs, and validation errors before saving.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.sample_csv_view') }}">Download Sample CSV</a>
+    <a class="btn" href="{{ url_for('products.export_csv_view') }}">Export Products</a>
+    <a class="btn" href="{{ url_for('products.list_view') }}">Back to Products</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">1. Upload CSV File</h2>
+    <span class="badge badge-neutral">Max {{ max_kb }} KB &middot; {{ max_rows }} rows</span>
+  </div>
+  <div class="panel-body">
+    {% if upload_error %}
+      <div class="banner banner-error">{{ upload_error }}</div>
+      <br>
+    {% endif %}
+
+    <form class="form-stack" method="post" action="{{ url_for('products.import_csv_view') }}" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+      <div class="field">
+        <label for="csv_file">Product CSV File *</label>
+        <input id="csv_file" name="csv_file" type="file" accept=".csv,text/csv" required>
+        <span class="field-hint">
+          Required columns: <code>{{ required_columns | join(', ') }}</code>.
+          Optional column: <code>extra_cost_per_unit</code> (defaults to <code>0.00</code>).
+          All-or-nothing import: if any row has an error or duplicate SKU, nothing is saved.
+        </span>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Upload &amp; Preview</button>
+        <a class="btn" href="{{ url_for('products.sample_csv_view') }}">Download Sample CSV</a>
+      </div>
+    </form>
+  </div>
+</section>
+
+{% if preview %}
+  {% if preview.file_errors %}
+    <div class="banner banner-error">
+      <strong>Could not import file:</strong>
+      <ul class="compact-list">
+        {% for err in preview.file_errors %}
+          <li>{{ err }}</li>
+        {% endfor %}
+      </ul>
+      Nothing was saved.
+    </div>
+  {% else %}
+    {% if preview.ignored_columns %}
+      <div class="banner banner-info">
+        <strong>Note:</strong> Ignored unrecognized column(s): <code>{{ preview.ignored_columns | join(', ') }}</code>.
+      </div>
+      <br>
+    {% endif %}
+
+    <section class="kpi-grid" aria-label="CSV preview summary">
+      <div class="kpi-card">
+        <div class="kpi-label">Total Rows</div>
+        <div class="kpi-value">{{ preview.total_count }}</div>
+        <div class="kpi-meta">Data rows parsed</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Valid Rows</div>
+        <div class="kpi-value positive">{{ preview.valid_count }}</div>
+        <div class="kpi-meta">Passed all checks</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Duplicate SKUs</div>
+        <div class="kpi-value {% if preview.duplicate_count > 0 %}negative{% endif %}">{{ preview.duplicate_count }}</div>
+        <div class="kpi-meta">In catalog or same CSV</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Invalid Rows</div>
+        <div class="kpi-value {% if preview.invalid_count > 0 %}negative{% endif %}">{{ preview.invalid_count }}</div>
+        <div class="kpi-meta">Validation errors</div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">2. Preview Results</h2>
+        {% if preview.can_import %}
+          <span class="badge badge-success">Ready to import</span>
+        {% else %}
+          <span class="badge badge-danger">Blocked — fix errors</span>
+        {% endif %}
+      </div>
+
+      {% if preview.can_import %}
+        <div class="panel-body">
+          <div class="banner banner-success">
+            All <strong>{{ preview.valid_count }}</strong> row(s) are valid and ready to import.
+            Please review the table below and confirm to save them to your catalog in one atomic transaction.
+          </div>
+        </div>
+      {% else %}
+        <div class="panel-body">
+          <div class="banner banner-danger">
+            <strong>Nothing was saved.</strong> Found {{ preview.invalid_count }} invalid row(s) and {{ preview.duplicate_count }} duplicate SKU(s).
+            Fix the highlighted rows in your CSV and upload it again.
+          </div>
+        </div>
+      {% endif %}
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Row</th>
+              <th>Status</th>
+              <th>SKU</th>
+              <th>Name</th>
+              <th class="num">Purchase</th>
+              <th class="num">Extra/Unit</th>
+              <th class="num">Sell Price</th>
+              <th class="num">Stock</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in preview.rows %}
+              <tr class="{% if r.status == 'invalid' %}row-invalid{% elif r.status == 'duplicate' %}row-duplicate{% endif %}">
+                <td class="mono">{{ r.row_number }}</td>
+                <td>
+                  {% if r.status == 'valid' %}
+                    <span class="badge badge-success">Valid</span>
+                  {% elif r.status == 'duplicate' %}
+                    <span class="badge badge-warning">Duplicate SKU</span>
+                  {% else %}
+                    <span class="badge badge-danger">Invalid</span>
+                  {% endif %}
+                </td>
+                <td class="mono">{{ r.cleaned.sku if r.cleaned else r.raw.sku }}</td>
+                <td>{{ r.cleaned.name if r.cleaned else r.raw.name }}</td>
+                <td class="num">{{ r.cleaned.purchase_cost if r.cleaned else r.raw.purchase_cost }}</td>
+                <td class="num">{{ r.cleaned.extra_cost_per_unit if r.cleaned else (r.raw.extra_cost_per_unit or '0.00') }}</td>
+                <td class="num">{{ r.cleaned.selling_price if r.cleaned else r.raw.selling_price }}</td>
+                <td class="num">{{ r.cleaned.stock_quantity if r.cleaned else r.raw.stock_quantity }}</td>
+                <td>
+                  {% if r.errors %}
+                    <ul class="compact-list text-danger">
+                      {% for msg in r.errors.values() %}
+                        <li>{{ msg }}</li>
+                      {% endfor %}
+                    </ul>
+                  {% else %}
+                    <span class="text-muted">OK</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if preview.can_import and preview_token %}
+        <div class="panel-body">
+          <div class="form-actions">
+            <form class="inline-form" method="post" action="{{ url_for('products.import_csv_confirm_view') }}" data-confirm="Import {{ preview.valid_count }} product(s) into your catalog?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="preview_token" value="{{ preview_token }}">
+              <button type="submit" class="btn btn-primary">Confirm &amp; Import {{ preview.valid_count }} Product(s)</button>
+            </form>
+            <form class="inline-form" method="post" action="{{ url_for('products.import_csv_cancel_view') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="btn">Cancel</button>
+            </form>
+          </div>
+        </div>
+      {% endif %}
+    </section>
+  {% endif %}
+{% endif %}
+{% endblock %}

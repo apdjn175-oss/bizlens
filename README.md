@@ -8,7 +8,7 @@ It runs entirely on CPU with **zero paid APIs, zero cloud services, zero telemet
 
 ## MVP Features
 
-1. **Product Management (`/products`)** — Add, edit, delete, and search products with SKU, name, purchase cost, selling price, extra cost per unit (shipping, packaging, duties), and stock quantity.
+1. **Product Management (`/products`)** — Add, edit, delete, and search products with SKU, name, purchase cost, selling price, extra cost per unit (shipping, packaging, duties), and stock quantity. Includes **CSV import** (upload, preview valid rows/errors/duplicates, explicit confirmation, all-or-nothing transaction), **sample CSV download**, and **spreadsheet-safe CSV export**.
 2. **Sales Records (`/sales`)** — Record product, quantity, actual selling price, and sale date. Automatically snapshots the product's cost at the time of sale (so future price/cost edits never distort history) and atomically subtracts stock to prevent overselling. Allows undoing a sale to restore stock.
 3. **Dashboard (`/`)** — Displays Revenue, Gross Profit, Profit Margin, and Inventory Value (cost basis + retail context) plus recent sales and top insights.
 4. **Discount Simulator (`/simulator`)** — Compares unit and total profit **before vs. after** a percentage or fixed-amount discount. Flags **loss-making** and **break-even** prices, calculates your maximum safe discount, and estimates units needed to match original profit.
@@ -183,15 +183,12 @@ bizlens/
 
 ---
 
-## Proposed Next Milestone: CSV Import / Export
+## Next Suggested Milestones
 
-Once you have reviewed the MVP, the recommended next milestone is **CSV Import / Export**:
-- **Export** products, sales history, dead stock reports, and insight summaries to CSV (using UTF-8 with formula-injection neutralization for Excel safety, e.g., prefixing cells starting with `=`, `+`, `-`, `@`).
-- **Import** products and historical sales from CSV with:
-  - strict server-side validation reusing `bizlens/validators.py`
-  - a dry-run preview showing rows to add/skip/error before writing
-  - atomic SQLite transaction commit and clear row-level error reporting
-  - file size limits, extension/MIME checks, and CSRF protection.
+Product CSV import/export (with preview, confirmation, formula-safe export, and transactional rollback) is now included. Potential next steps:
+- **Sales CSV Import / Export** (historical sales with cost snapshot validation).
+- **Dead Stock & Insights CSV Export** for sharing reports offline.
+- **Responsive breakpoint polish** on medium-width screens (~860–1100 px).
 
 ---
 

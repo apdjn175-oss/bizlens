@@ -8,6 +8,9 @@
     <p class="page-subtitle">Manage SKU pricing, landed costs (purchase + extra cost per unit), and stock on hand.</p>
   </div>
   <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.sample_csv_view') }}">Sample CSV</a>
+    <a class="btn" href="{{ url_for('products.export_csv_view') }}">Export Products</a>
+    <a class="btn" href="{{ url_for('products.import_csv_view') }}">Import CSV</a>
     <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">+ Add Product</a>
   </div>
 </div>

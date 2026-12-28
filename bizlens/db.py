@@ -6,7 +6,7 @@ import sqlite3
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from bizlens.calculations import round_money
 
@@ -226,6 +226,60 @@ def create_product(
             return int(cursor.lastrowid)
     except sqlite3.IntegrityError as exc:
         raise DuplicateSKUError(f"A product with SKU '{sku.strip().upper()}' already exists.") from exc
+
+
+def list_existing_skus(conn: sqlite3.Connection) -> set[str]:
+    """Return the set of all existing product SKUs normalized to uppercase."""
+    rows = conn.execute("SELECT UPPER(sku) FROM products").fetchall()
+    return {str(row[0]) for row in rows}
+
+
+def create_products_bulk(
+    conn: sqlite3.Connection,
+    products: Sequence[Mapping[str, Any]],
+) -> int:
+    """Insert multiple products atomically inside a single transaction.
+
+    If any row fails (e.g., duplicate SKU or constraint violation), the entire
+    batch is rolled back so zero rows are saved.
+    """
+    if not products:
+        return 0
+
+    timestamp = _now_iso()
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        for item in products:
+            sku = str(item["sku"]).strip().upper()
+            conn.execute(
+                """
+                INSERT INTO products (
+                    sku, name, purchase_cost, selling_price,
+                    extra_cost_per_unit, stock_quantity, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sku,
+                    str(item["name"]).strip(),
+                    _money_str(item["purchase_cost"]),
+                    _money_str(item["selling_price"]),
+                    _money_str(item["extra_cost_per_unit"]),
+                    int(item["stock_quantity"]),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+        conn.commit()
+        return len(products)
+    except sqlite3.IntegrityError as exc:
+        conn.rollback()
+        raise DuplicateSKUError(
+            "Import cancelled: one or more SKUs already exist in the database. No products were saved."
+        ) from exc
+    except Exception:
+        conn.rollback()
+        raise
 
 
 def update_product(
