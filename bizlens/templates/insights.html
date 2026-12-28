@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Business Insights{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Business Insights</h1>
+    <p class="page-subtitle">Deterministic alerts explaining the exact calculation and records behind every finding.</p>
+  </div>
+  <form class="toolbar" method="get" action="{{ url_for('insights.index') }}">
+    <input type="hidden" name="severity" value="{{ severity_filter }}">
+    <label for="days"><strong>Dead stock days:</strong></label>
+    <input id="days" name="days" type="number" min="1" max="3650" step="1" value="{{ threshold_days }}" required>
+    <button type="submit" class="btn btn-sm">Update</button>
+  </form>
+</div>
+
+{% if days_error %}
+  <div class="banner banner-error">{{ days_error }} Showing default {{ threshold_days }} days instead.</div>
+  <br>
+{% endif %}
+
+<div class="filter-tabs" role="navigation" aria-label="Filter alerts by severity">
+  <a class="tab-link {% if severity_filter == 'all' %}active{% endif %}" href="{{ url_for('insights.index', severity='all', days=threshold_days) }}">All ({{ counts.all }})</a>
+  <a class="tab-link {% if severity_filter == 'critical' %}active{% endif %}" href="{{ url_for('insights.index', severity='critical', days=threshold_days) }}">Critical ({{ counts.critical }})</a>
+  <a class="tab-link {% if severity_filter == 'warning' %}active{% endif %}" href="{{ url_for('insights.index', severity='warning', days=threshold_days) }}">Warning ({{ counts.warning }})</a>
+  <a class="tab-link {% if severity_filter == 'info' %}active{% endif %}" href="{{ url_for('insights.index', severity='info', days=threshold_days) }}">Info ({{ counts.info }})</a>
+</div>
+
+{% if alerts %}
+  <div class="insight-list">
+    {% for alert in alerts %}
+      <article class="insight-card severity-{{ alert.severity }}">
+        <div class="insight-top">
+          <h2 class="insight-title">{{ alert.title }}</h2>
+          <span class="badge {% if alert.severity == 'critical' %}badge-danger{% elif alert.severity == 'warning' %}badge-warning{% else %}badge-info{% endif %}">
+            {{ alert.severity | upper }}
+          </span>
+        </div>
+
+        <p class="insight-summary">{{ alert.summary }}</p>
+
+        <div class="formula-box"><strong>Calculation:</strong> {{ alert.formula }}</div>
+
+        <p class="insight-rec"><strong>Suggested Action:</strong> {{ alert.recommendation }}</p>
+
+        {% if alert.evidence %}
+          <div class="insight-evidence-wrap">
+            <table>
+              <thead>
+                <tr>
+                  {% for key in alert.evidence[0].keys() %}
+                    <th>{{ key }}</th>
+                  {% endfor %}
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in alert.evidence %}
+                  <tr>
+                    {% for value in row.values() %}
+                      <td>{{ value }}</td>
+                    {% endfor %}
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endif %}
+      </article>
+    {% endfor %}
+  </div>
+{% else %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No insights to display</h3>
+      <p>Add products and record sales (or switch severity filter) to generate explainable pricing, margin, and inventory alerts.</p>
+      <a class="btn btn-primary btn-sm" href="{{ url_for('products.list_view') }}">Go to Products</a>
+    </div>
+  </div>
+{% endif %}
+{% endblock %}

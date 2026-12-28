@@ -1,0 +1,157 @@
+{% extends "base.html" %}
+{% block title %}Discount Simulator{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Discount Simulator</h1>
+    <p class="page-subtitle">Test a percentage or fixed discount before changing prices to catch loss-making offers.</p>
+  </div>
+</div>
+
+<div class="grid-sidebar-form">
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Simulation Inputs</h2>
+    </div>
+    <div class="panel-body">
+      <form class="form-stack" method="post" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        {% if products %}
+          <div class="field">
+            <label for="sim_product_id">Prefill from Product (Optional)</label>
+            <select id="sim_product_id" name="product_id" data-sim-product>
+              <option value="">Enter values manually...</option>
+              {% for p in products %}
+                <option value="{{ p.id }}"
+                        data-purchase-cost="{{ p.purchase_cost }}"
+                        data-extra-cost="{{ p.extra_cost_per_unit }}"
+                        data-selling-price="{{ p.selling_price }}"
+                        {% if form_data.product_id == (p.id | string) %}selected{% endif %}>
+                  {{ p.sku }} — {{ p.name }} ({{ p.selling_price | money }})
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+        {% endif %}
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="sim_purchase_cost">Purchase Cost ({{ currency_symbol }}) *</label>
+            <input id="sim_purchase_cost" name="purchase_cost" type="text" inputmode="decimal" required value="{{ form_data.purchase_cost }}" class="{% if errors.purchase_cost %}has-error{% endif %}" placeholder="0.00">
+            {% if errors.purchase_cost %}<span class="field-error">{{ errors.purchase_cost }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label for="sim_extra_cost">Extra Cost / Unit ({{ currency_symbol }})</label>
+            <input id="sim_extra_cost" name="extra_cost_per_unit" type="text" inputmode="decimal" value="{{ form_data.extra_cost_per_unit }}" class="{% if errors.extra_cost_per_unit %}has-error{% endif %}" placeholder="0.00">
+            {% if errors.extra_cost_per_unit %}<span class="field-error">{{ errors.extra_cost_per_unit }}</span>{% endif %}
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="sim_selling_price">Regular Price ({{ currency_symbol }}) *</label>
+            <input id="sim_selling_price" name="selling_price" type="text" inputmode="decimal" required value="{{ form_data.selling_price }}" class="{% if errors.selling_price %}has-error{% endif %}" placeholder="0.00">
+            {% if errors.selling_price %}<span class="field-error">{{ errors.selling_price }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label for="sim_quantity">Units to Sell *</label>
+            <input id="sim_quantity" name="quantity" type="number" min="1" step="1" required value="{{ form_data.quantity }}" class="{% if errors.quantity %}has-error{% endif %}">
+            {% if errors.quantity %}<span class="field-error">{{ errors.quantity }}</span>{% endif %}
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="discount_type">Discount Type</label>
+            <select id="discount_type" name="discount_type" class="{% if errors.discount_type %}has-error{% endif %}">
+              <option value="percent" {% if form_data.discount_type == 'percent' %}selected{% endif %}>Percent (%)</option>
+              <option value="amount" {% if form_data.discount_type == 'amount' %}selected{% endif %}>Fixed Amount ({{ currency_symbol }})</option>
+            </select>
+            {% if errors.discount_type %}<span class="field-error">{{ errors.discount_type }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label for="discount_value">Discount Value *</label>
+            <input id="discount_value" name="discount_value" type="text" inputmode="decimal" required value="{{ form_data.discount_value }}" class="{% if errors.discount_value %}has-error{% endif %}" placeholder="15">
+            {% if errors.discount_value %}<span class="field-error">{{ errors.discount_value }}</span>{% endif %}
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Simulate Discount</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Profit Impact</h2>
+      {% if result %}
+        {% if result.status == 'loss' %}
+          <span class="badge badge-danger">Loss-Making Price</span>
+        {% elif result.status == 'break_even' %}
+          <span class="badge badge-warning">Break-Even</span>
+        {% else %}
+          <span class="badge badge-success">Still Profitable</span>
+        {% endif %}
+      {% endif %}
+    </div>
+    <div class="panel-body">
+      {% if result %}
+        {% if result.status == 'loss' %}
+          <div class="banner banner-danger">
+            <strong>Warning — Loss-Making Price:</strong> Discounted price ({{ result.discounted_price | money }}) is below landed unit cost ({{ result.unit_cost | money }}). Each unit loses {{ (result.unit_profit_after | abs) | money }}.
+          </div>
+          <br>
+        {% elif result.status == 'break_even' %}
+          <div class="banner banner-warning">
+            <strong>Break-Even Price:</strong> Discounted price equals landed unit cost ({{ result.unit_cost | money }}). You earn zero gross profit on this sale.
+          </div>
+          <br>
+        {% else %}
+          <div class="banner banner-success">
+            <strong>Profitable After Discount:</strong> You keep {{ result.unit_profit_after | money }} per unit ({{ result.margin_after_pct | pct }} margin).
+          </div>
+          <br>
+        {% endif %}
+
+        <div class="compare-grid">
+          <div class="compare-box">
+            <h4>Before Discount</h4>
+            <div class="stat-row"><span>Unit Price</span><strong class="num">{{ result.selling_price | money }}</strong></div>
+            <div class="stat-row"><span>Landed Unit Cost</span><span class="num">{{ result.unit_cost | money }}</span></div>
+            <div class="stat-row"><span>Unit Profit</span><strong class="num {% if result.unit_profit_before < 0 %}text-danger{% elif result.unit_profit_before > 0 %}text-success{% endif %}">{{ result.unit_profit_before | money }}</strong></div>
+            <div class="stat-row"><span>Profit Margin</span><span class="num">{{ result.margin_before_pct | pct }}</span></div>
+            <div class="stat-row"><span>Total Profit ({{ result.quantity }} unit(s))</span><strong class="num">{{ result.total_profit_before | money }}</strong></div>
+          </div>
+
+          <div class="compare-box">
+            <h4>After Discount</h4>
+            <div class="stat-row"><span>Discount / Unit</span><span class="num">-{{ result.discount_amount_per_unit | money }} ({{ result.effective_discount_pct | pct }})</span></div>
+            <div class="stat-row"><span>Discounted Price</span><strong class="num">{{ result.discounted_price | money }}</strong></div>
+            <div class="stat-row"><span>Unit Profit</span><strong class="num {% if result.unit_profit_after < 0 %}text-danger{% elif result.unit_profit_after > 0 %}text-success{% endif %}">{{ result.unit_profit_after | money }}</strong></div>
+            <div class="stat-row"><span>Profit Margin</span><span class="num">{{ result.margin_after_pct | pct }}</span></div>
+            <div class="stat-row"><span>Total Profit ({{ result.quantity }} unit(s))</span><strong class="num {% if result.total_profit_after < 0 %}text-danger{% endif %}">{{ result.total_profit_after | money }}</strong></div>
+          </div>
+        </div>
+
+        <div class="formula-box">
+          Profit Change: {{ result.total_profit_after | money }} - {{ result.total_profit_before | money }} = {{ result.profit_delta | money }}
+          | Max Break-Even Discount: {{ result.max_safe_discount_amount | money }} ({{ result.max_safe_discount_pct | pct }})
+          {% if result.units_needed_for_same_profit is not none %}
+            | Units needed to match original profit: {{ result.units_needed_for_same_profit }} unit(s)
+          {% endif %}
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <h3>Run a simulation</h3>
+          <p>Select a product or enter unit cost, selling price, and discount to compare profit before and after.</p>
+        </div>
+      {% endif %}
+    </div>
+  </section>
+</div>
+{% endblock %}

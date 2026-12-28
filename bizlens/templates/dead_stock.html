@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% block title %}Dead Stock{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Dead Stock Analysis</h1>
+    <p class="page-subtitle">Flags stocked products with no sales on or after <strong>{{ report.cutoff_date.isoformat() }}</strong> (idle {{ report.threshold_days }}+ days).</p>
+  </div>
+  <form class="toolbar" method="get" action="{{ url_for('dead_stock.index') }}">
+    <label for="days"><strong>Inactivity days:</strong></label>
+    <input id="days" name="days" type="number" min="1" max="3650" step="1" value="{{ days_input }}" required>
+    <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+  </form>
+</div>
+
+{% if days_error %}
+  <div class="banner banner-error">{{ days_error }} Showing default {{ report.threshold_days }} days instead.</div>
+  <br>
+{% endif %}
+
+<section class="kpi-grid" aria-label="Dead stock summary">
+  <div class="kpi-card">
+    <div class="kpi-label">Total Flagged SKUs</div>
+    <div class="kpi-value {% if report.total_flagged_count > 0 %}negative{% endif %}">{{ report.total_flagged_count }}</div>
+    <div class="kpi-meta">Stock remaining &gt; 0</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Total Tied-Up Value</div>
+    <div class="kpi-value">{{ report.total_tied_up_value | money }}</div>
+    <div class="kpi-meta">Valued at landed unit cost</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">No Sales History</div>
+    <div class="kpi-value">{{ report.no_sales_items | length }}</div>
+    <div class="kpi-meta">{{ report.no_sales_tied_up_value | money }} tied up</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Idle {{ report.threshold_days }}+ Days</div>
+    <div class="kpi-value">{{ report.stale_items | length }}</div>
+    <div class="kpi-meta">{{ report.stale_tied_up_value | money }} tied up</div>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">No Sales History ({{ report.no_sales_items | length }})</h2>
+    <span class="badge badge-warning">Never sold</span>
+  </div>
+  {% if report.no_sales_items %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>SKU</th>
+            <th>Product</th>
+            <th class="num">Stock</th>
+            <th class="num">Landed Cost</th>
+            <th class="num">Tied-Up Value</th>
+            <th>Added Date</th>
+            <th class="num">Days Listed</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in report.no_sales_items %}
+            <tr>
+              <td class="mono">{{ item.sku }}</td>
+              <td>{{ item.name }}</td>
+              <td class="num">{{ item.stock_quantity }}</td>
+              <td class="num">{{ item.unit_cost | money }}</td>
+              <td class="num text-warning">{{ item.tied_up_value | money }}</td>
+              <td class="mono">{{ item.added_date.isoformat() if item.added_date else 'Unknown' }}</td>
+              <td class="num">{{ item.days_since_added if item.days_since_added is not none else '—' }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>No un-sold stocked items</h3>
+      <p>Every product currently in stock has at least one recorded sale.</p>
+    </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">Stale Stock — No Sales in {{ report.threshold_days }}+ Days ({{ report.stale_items | length }})</h2>
+    <span class="badge badge-danger">Slow-moving</span>
+  </div>
+  {% if report.stale_items %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>SKU</th>
+            <th>Product</th>
+            <th class="num">Stock</th>
+            <th class="num">Landed Cost</th>
+            <th class="num">Tied-Up Value</th>
+            <th>Last Sale</th>
+            <th class="num">Days Idle</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in report.stale_items %}
+            <tr>
+              <td class="mono">{{ item.sku }}</td>
+              <td>{{ item.name }}</td>
+              <td class="num">{{ item.stock_quantity }}</td>
+              <td class="num">{{ item.unit_cost | money }}</td>
+              <td class="num text-danger">{{ item.tied_up_value | money }}</td>
+              <td class="mono">{{ item.last_sale_date.isoformat() if item.last_sale_date else 'N/A' }}</td>
+              <td class="num">{{ item.days_since_last_sale }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h3>No stale stock flagged</h3>
+      <p>No products with prior sales have been idle for {{ report.threshold_days }} days or more.</p>
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'edit' %}Edit Product{% else %}Add Product{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{% if mode == 'edit' %}Edit Product{% else %}Add Product{% endif %}</h1>
+    <p class="page-subtitle">Landed unit cost is calculated automatically as purchase cost + extra cost per unit.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.list_view') }}">Back to Products</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <form class="form-stack" method="post" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="sku">SKU *</label>
+          <input id="sku" name="sku" type="text" maxlength="40" required value="{{ form_data.sku }}" class="{% if errors.sku %}has-error{% endif %}" placeholder="e.g. CF-BEANS-500">
+          <span class="field-hint">Letters, numbers, dots, underscores, or hyphens. Saved in uppercase.</span>
+          {% if errors.sku %}<span class="field-error">{{ errors.sku }}</span>{% endif %}
+        </div>
+
+        <div class="field">
+          <label for="name">Product Name *</label>
+          <input id="name" name="name" type="text" maxlength="120" required value="{{ form_data.name }}" class="{% if errors.name %}has-error{% endif %}" placeholder="e.g. House Blend Beans 500g">
+          {% if errors.name %}<span class="field-error">{{ errors.name }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="purchase_cost">Purchase Cost ({{ currency_symbol }}) *</label>
+          <input id="purchase_cost" name="purchase_cost" type="text" inputmode="decimal" required value="{{ form_data.purchase_cost }}" class="{% if errors.purchase_cost %}has-error{% endif %}" placeholder="0.00">
+          <span class="field-hint">Supplier price per unit.</span>
+          {% if errors.purchase_cost %}<span class="field-error">{{ errors.purchase_cost }}</span>{% endif %}
+        </div>
+
+        <div class="field">
+          <label for="extra_cost_per_unit">Extra Cost per Unit ({{ currency_symbol }})</label>
+          <input id="extra_cost_per_unit" name="extra_cost_per_unit" type="text" inputmode="decimal" value="{{ form_data.extra_cost_per_unit }}" class="{% if errors.extra_cost_per_unit %}has-error{% endif %}" placeholder="0.00">
+          <span class="field-hint">Shipping, packaging, duties, or handling per unit.</span>
+          {% if errors.extra_cost_per_unit %}<span class="field-error">{{ errors.extra_cost_per_unit }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="selling_price">Selling Price ({{ currency_symbol }}) *</label>
+          <input id="selling_price" name="selling_price" type="text" inputmode="decimal" required value="{{ form_data.selling_price }}" class="{% if errors.selling_price %}has-error{% endif %}" placeholder="0.00">
+          <span class="field-hint">Use 0.00 only for promotional giveaways or samples.</span>
+          {% if errors.selling_price %}<span class="field-error">{{ errors.selling_price }}</span>{% endif %}
+        </div>
+
+        <div class="field">
+          <label for="stock_quantity">Stock Quantity *</label>
+          <input id="stock_quantity" name="stock_quantity" type="number" min="0" step="1" required value="{{ form_data.stock_quantity }}" class="{% if errors.stock_quantity %}has-error{% endif %}">
+          <span class="field-hint">Whole units currently available on hand.</span>
+          {% if errors.stock_quantity %}<span class="field-error">{{ errors.stock_quantity }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{% if mode == 'edit' %}Save Changes{% else %}Create Product{% endif %}</button>
+        <a class="btn" href="{{ url_for('products.list_view') }}">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

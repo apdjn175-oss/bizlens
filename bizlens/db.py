@@ -1,0 +1,420 @@
+"""SQLite persistence layer for BizLens using parameterized SQL queries."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from bizlens.calculations import round_money
+
+
+class BizLensDBError(Exception):
+    """Base database error."""
+
+
+class DuplicateSKUError(BizLensDBError):
+    """Raised when attempting to save a product with an existing SKU."""
+
+
+class ProductNotFoundError(BizLensDBError):
+    """Raised when a requested product ID does not exist."""
+
+
+class SaleNotFoundError(BizLensDBError):
+    """Raised when a requested sale ID does not exist."""
+
+
+class InsufficientStockError(BizLensDBError):
+    """Raised when a sale requests more units than are currently in stock."""
+
+    def __init__(self, available: int, requested: int, sku: str) -> None:
+        self.available = available
+        self.requested = requested
+        self.sku = sku
+        super().__init__(
+            f"Insufficient stock for {sku}: {available} available, {requested} requested."
+        )
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL,
+    purchase_cost TEXT NOT NULL,
+    selling_price TEXT NOT NULL,
+    extra_cost_per_unit TEXT NOT NULL DEFAULT '0.00',
+    stock_quantity INTEGER NOT NULL CHECK (stock_quantity >= 0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NULL,
+    product_sku TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    actual_selling_price TEXT NOT NULL,
+    unit_purchase_cost TEXT NOT NULL,
+    unit_extra_cost TEXT NOT NULL,
+    sale_date TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sales_product_id ON sales(product_id);
+CREATE INDEX IF NOT EXISTS idx_sales_sale_date ON sales(sale_date);
+"""
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _money_str(value: Decimal | str | int) -> str:
+    return f"{round_money(value):.2f}"
+
+
+def get_connection(db_path: str | Path) -> sqlite3.Connection:
+    """Open a configured SQLite connection with foreign keys enabled."""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    return conn
+
+
+def init_db(db_path: str | Path) -> None:
+    """Create database tables and indexes if they do not exist."""
+    conn = get_connection(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    return dict(row)
+
+
+def count_records(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Return (product_count, sales_count)."""
+    prod_count = int(conn.execute("SELECT COUNT(*) FROM products").fetchone()[0])
+    sales_count = int(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0])
+    return prod_count, sales_count
+
+
+def list_products(conn: sqlite3.Connection, search: str = "") -> list[dict[str, Any]]:
+    """List products ordered by name, with optional SKU/name search."""
+    term = search.strip()
+    if term:
+        like_term = f"%{term}%"
+        rows = conn.execute(
+            """
+            SELECT id, sku, name, purchase_cost, selling_price,
+                   extra_cost_per_unit, stock_quantity, created_at, updated_at
+            FROM products
+            WHERE sku LIKE ? OR name LIKE ?
+            ORDER BY name COLLATE NOCASE ASC, sku ASC
+            """,
+            (like_term, like_term),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT id, sku, name, purchase_cost, selling_price,
+                   extra_cost_per_unit, stock_quantity, created_at, updated_at
+            FROM products
+            ORDER BY name COLLATE NOCASE ASC, sku ASC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_products_with_last_sale(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Return products joined with their most recent sale date and sale count."""
+    rows = conn.execute(
+        """
+        SELECT
+            p.id,
+            p.sku,
+            p.name,
+            p.purchase_cost,
+            p.selling_price,
+            p.extra_cost_per_unit,
+            p.stock_quantity,
+            p.created_at,
+            p.updated_at,
+            s.last_sale_date,
+            COALESCE(s.sale_count, 0) AS sale_count,
+            COALESCE(s.units_sold, 0) AS units_sold
+        FROM products p
+        LEFT JOIN (
+            SELECT
+                product_id,
+                MAX(sale_date) AS last_sale_date,
+                COUNT(*) AS sale_count,
+                SUM(quantity) AS units_sold
+            FROM sales
+            WHERE product_id IS NOT NULL
+            GROUP BY product_id
+        ) s ON s.product_id = p.id
+        ORDER BY p.name COLLATE NOCASE ASC, p.sku ASC
+        """
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_product(conn: sqlite3.Connection, product_id: int) -> dict[str, Any] | None:
+    """Fetch a single product by ID."""
+    row = conn.execute(
+        """
+        SELECT id, sku, name, purchase_cost, selling_price,
+               extra_cost_per_unit, stock_quantity, created_at, updated_at
+        FROM products
+        WHERE id = ?
+        """,
+        (product_id,),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
+def create_product(
+    conn: sqlite3.Connection,
+    *,
+    sku: str,
+    name: str,
+    purchase_cost: Decimal,
+    selling_price: Decimal,
+    extra_cost_per_unit: Decimal,
+    stock_quantity: int,
+    created_at: str | None = None,
+) -> int:
+    """Insert a new product and return its row ID."""
+    timestamp = created_at or _now_iso()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO products (
+                    sku, name, purchase_cost, selling_price,
+                    extra_cost_per_unit, stock_quantity, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sku.strip().upper(),
+                    name.strip(),
+                    _money_str(purchase_cost),
+                    _money_str(selling_price),
+                    _money_str(extra_cost_per_unit),
+                    int(stock_quantity),
+                    timestamp,
+                    timestamp,
+                ),
+            )
+            return int(cursor.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateSKUError(f"A product with SKU '{sku.strip().upper()}' already exists.") from exc
+
+
+def update_product(
+    conn: sqlite3.Connection,
+    product_id: int,
+    *,
+    sku: str,
+    name: str,
+    purchase_cost: Decimal,
+    selling_price: Decimal,
+    extra_cost_per_unit: Decimal,
+    stock_quantity: int,
+) -> None:
+    """Update an existing product record."""
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE products
+                SET sku = ?,
+                    name = ?,
+                    purchase_cost = ?,
+                    selling_price = ?,
+                    extra_cost_per_unit = ?,
+                    stock_quantity = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    sku.strip().upper(),
+                    name.strip(),
+                    _money_str(purchase_cost),
+                    _money_str(selling_price),
+                    _money_str(extra_cost_per_unit),
+                    int(stock_quantity),
+                    _now_iso(),
+                    int(product_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise ProductNotFoundError(f"Product {product_id} was not found.")
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateSKUError(f"A product with SKU '{sku.strip().upper()}' already exists.") from exc
+
+
+def delete_product(conn: sqlite3.Connection, product_id: int) -> dict[str, Any]:
+    """Delete a product while preserving historical sales snapshots."""
+    with conn:
+        existing = get_product(conn, int(product_id))
+        if existing is None:
+            raise ProductNotFoundError(f"Product {product_id} was not found.")
+        conn.execute("DELETE FROM products WHERE id = ?", (int(product_id),))
+        return existing
+
+
+def list_sales(
+    conn: sqlite3.Connection,
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """List sales ordered by most recent sale date and ID."""
+    if limit is not None:
+        rows = conn.execute(
+            """
+            SELECT id, product_id, product_sku, product_name, quantity,
+                   actual_selling_price, unit_purchase_cost, unit_extra_cost,
+                   sale_date, created_at
+            FROM sales
+            ORDER BY sale_date DESC, id DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT id, product_id, product_sku, product_name, quantity,
+                   actual_selling_price, unit_purchase_cost, unit_extra_cost,
+                   sale_date, created_at
+            FROM sales
+            ORDER BY sale_date DESC, id DESC
+            """
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_sale(
+    conn: sqlite3.Connection,
+    *,
+    product_id: int,
+    quantity: int,
+    actual_selling_price: Decimal,
+    sale_date: date,
+    decrement_stock: bool = True,
+) -> int:
+    """Record a sale with a cost snapshot and atomically decrement stock."""
+    qty = int(quantity)
+    now = _now_iso()
+
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        product = get_product(conn, int(product_id))
+        if product is None:
+            raise ProductNotFoundError(f"Product {product_id} was not found.")
+
+        if decrement_stock:
+            cursor = conn.execute(
+                """
+                UPDATE products
+                SET stock_quantity = stock_quantity - ?,
+                    updated_at = ?
+                WHERE id = ? AND stock_quantity >= ?
+                """,
+                (qty, now, int(product_id), qty),
+            )
+            if cursor.rowcount != 1:
+                raise InsufficientStockError(
+                    available=int(product["stock_quantity"]),
+                    requested=qty,
+                    sku=str(product["sku"]),
+                )
+
+        cursor = conn.execute(
+            """
+            INSERT INTO sales (
+                product_id, product_sku, product_name, quantity,
+                actual_selling_price, unit_purchase_cost, unit_extra_cost,
+                sale_date, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                int(product["id"]),
+                str(product["sku"]),
+                str(product["name"]),
+                qty,
+                _money_str(actual_selling_price),
+                str(product["purchase_cost"]),
+                str(product["extra_cost_per_unit"]),
+                sale_date.isoformat(),
+                now,
+            ),
+        )
+        conn.commit()
+        return int(cursor.lastrowid)
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def delete_sale(conn: sqlite3.Connection, sale_id: int) -> dict[str, Any]:
+    """Delete a sale record and restore product stock if the product still exists."""
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        row = conn.execute(
+            """
+            SELECT id, product_id, product_sku, product_name, quantity,
+                   actual_selling_price, unit_purchase_cost, unit_extra_cost,
+                   sale_date, created_at
+            FROM sales
+            WHERE id = ?
+            """,
+            (int(sale_id),),
+        ).fetchone()
+        if row is None:
+            raise SaleNotFoundError(f"Sale {sale_id} was not found.")
+
+        sale = dict(row)
+        conn.execute("DELETE FROM sales WHERE id = ?", (int(sale_id),))
+
+        if sale["product_id"] is not None:
+            conn.execute(
+                """
+                UPDATE products
+                SET stock_quantity = stock_quantity + ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (int(sale["quantity"]), _now_iso(), int(sale["product_id"])),
+            )
+        conn.commit()
+        return sale
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def clear_all_data(conn: sqlite3.Connection) -> None:
+    """Remove all sales and products (used by explicit demo reset / tests)."""
+    with conn:
+        conn.execute("DELETE FROM sales")
+        conn.execute("DELETE FROM products")

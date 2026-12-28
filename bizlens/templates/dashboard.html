@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Dashboard</h1>
+    <p class="page-subtitle">Profitability, margins, and inventory health calculated from recorded products and sales.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('products.create_view') }}">+ Add Product</a>
+    <a class="btn btn-primary" href="{{ url_for('sales.index') }}">+ Record Sale</a>
+  </div>
+</div>
+
+{% if summary.product_count == 0 and summary.sales_count == 0 %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>Welcome to BizLens</h3>
+      <p>Your local database is empty. Add your first product or load the fictional demo dataset using <code>python scripts/load_demo_data.py</code> to explore profitability, discounts, and dead stock alerts.</p>
+      <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">Add First Product</a>
+    </div>
+  </div>
+{% else %}
+  <section class="kpi-grid" aria-label="Key business metrics">
+    <div class="kpi-card">
+      <div class="kpi-label">Revenue</div>
+      <div class="kpi-value">{{ summary.total_revenue | money }}</div>
+      <div class="kpi-meta">{{ summary.sales_count }} sale(s) &middot; {{ summary.total_units_sold }} unit(s) sold</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Gross Profit</div>
+      <div class="kpi-value {% if summary.total_gross_profit < 0 %}negative{% elif summary.total_gross_profit > 0 %}positive{% endif %}">
+        {{ summary.total_gross_profit | money }}
+      </div>
+      <div class="kpi-meta">COGS: {{ summary.total_cogs | money }}{% if summary.loss_sale_count > 0 %} &middot; <span class="text-danger">{{ summary.loss_sale_count }} loss sale(s)</span>{% endif %}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Profit Margin</div>
+      <div class="kpi-value {% if summary.gross_margin_pct is not none and summary.gross_margin_pct < 0 %}negative{% endif %}">
+        {{ summary.gross_margin_pct | pct }}
+      </div>
+      <div class="kpi-meta">Gross profit &divide; revenue</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Inventory Value (Cost)</div>
+      <div class="kpi-value">{{ summary.inventory_value | money }}</div>
+      <div class="kpi-meta">{{ summary.total_stock_units }} unit(s) across {{ summary.product_count }} SKU(s) &middot; Retail: {{ summary.inventory_retail_value | money }}</div>
+    </div>
+  </section>
+
+  <div class="grid-2">
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Recent Sales</h2>
+        <a class="btn btn-sm" href="{{ url_for('sales.index') }}">View all</a>
+      </div>
+      {% if recent_sales %}
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Product</th>
+                <th class="num">Qty</th>
+                <th class="num">Revenue</th>
+                <th class="num">Profit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for sale in recent_sales %}
+                <tr>
+                  <td class="mono">{{ sale.sale_date }}</td>
+                  <td>
+                    <div>{{ sale.product_name }}</div>
+                    <div class="mono text-muted">{{ sale.product_sku }}</div>
+                  </td>
+                  <td class="num">{{ sale.quantity }}</td>
+                  <td class="num">{{ sale.metrics.revenue | money }}</td>
+                  <td class="num {% if sale.metrics.is_loss_making %}text-danger{% else %}text-success{% endif %}">
+                    {{ sale.metrics.gross_profit | money }}
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="empty-state">
+          <h3>No sales recorded yet</h3>
+          <p>Record a sale to populate revenue, gross profit, and margin metrics.</p>
+          <a class="btn btn-primary btn-sm" href="{{ url_for('sales.index') }}">Record Sale</a>
+        </div>
+      {% endif %}
+    </section>
+
+    <section class="panel">
+      <div class="panel-header">
+        <h2 class="panel-title">Top Business Insights ({{ total_alerts }})</h2>
+        <a class="btn btn-sm" href="{{ url_for('insights.index') }}">View all</a>
+      </div>
+      <div class="panel-body">
+        {% if dead_report.total_flagged_count > 0 %}
+          <div class="banner banner-warning">
+            <strong>Dead Stock Alert:</strong> {{ dead_report.total_flagged_count }} stocked SKU(s) flagged ({{ dead_report.total_tied_up_value | money }} tied up) —
+            {{ dead_report.no_sales_items | length }} with no sales history, {{ dead_report.stale_items | length }} idle for {{ dead_report.threshold_days }}+ days.
+            <a href="{{ url_for('dead_stock.index') }}">Review</a>
+          </div>
+          <br>
+        {% endif %}
+
+        {% if alerts %}
+          <div class="insight-list">
+            {% for alert in alerts %}
+              <article class="insight-card severity-{{ alert.severity }}">
+                <div class="insight-top">
+                  <h3 class="insight-title">{{ alert.title }}</h3>
+                  <span class="badge {% if alert.severity == 'critical' %}badge-danger{% elif alert.severity == 'warning' %}badge-warning{% else %}badge-info{% endif %}">
+                    {{ alert.severity | upper }}
+                  </span>
+                </div>
+                <p class="insight-summary">{{ alert.summary }}</p>
+              </article>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="empty-state">
+            <h3>No alerts right now</h3>
+            <p>No loss-making prices, thin margins, or dead stock issues were detected.</p>
+          </div>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+{% endif %}
+{% endblock %}

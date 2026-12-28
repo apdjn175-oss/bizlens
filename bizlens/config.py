@@ -1,0 +1,54 @@
+"""Application configuration for BizLens (local, single-user MVP)."""
+
+from __future__ import annotations
+
+import os
+import secrets
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+INSTANCE_DIR = BASE_DIR / "instance"
+DEFAULT_DB_PATH = INSTANCE_DIR / "bizlens.db"
+
+# Default business analysis thresholds
+DEFAULT_DEAD_STOCK_DAYS = 90
+MIN_DEAD_STOCK_DAYS = 1
+MAX_DEAD_STOCK_DAYS = 3650
+LOW_MARGIN_THRESHOLD_PCT = "15.00"
+LOW_STOCK_THRESHOLD = 5
+
+# Currency display symbol (configurable via env var; no external formatting libs)
+CURRENCY_SYMBOL = os.environ.get("BIZLENS_CURRENCY_SYMBOL", "$")
+
+# Security defaults
+MAX_TEXT_LENGTH = 120
+MAX_SKU_LENGTH = 40
+MAX_MONEY_VALUE = "999999999.99"
+MAX_QUANTITY = 1_000_000
+
+
+class Config:
+    """Default Flask configuration locked down for local single-user use."""
+
+    SECRET_KEY = os.environ.get("BIZLENS_SECRET_KEY") or secrets.token_hex(32)
+    DATABASE_PATH = os.environ.get("BIZLENS_DATABASE_PATH") or str(DEFAULT_DB_PATH)
+    CURRENCY_SYMBOL = CURRENCY_SYMBOL
+    DEFAULT_DEAD_STOCK_DAYS = DEFAULT_DEAD_STOCK_DAYS
+
+    # Safe cookie defaults for localhost HTTP.
+    # Set SESSION_COOKIE_SECURE = True when deploying behind HTTPS.
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = False
+
+    # Reject unexpectedly large form payloads
+    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MB
+    TESTING = False
+
+
+class TestConfig(Config):
+    """Configuration overrides for automated tests."""
+
+    TESTING = True
+    SECRET_KEY = "test-only-ephemeral-key-not-for-production"
+    CSRF_ENABLED = True

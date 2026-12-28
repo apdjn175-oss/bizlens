@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}Sales{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Sales Records</h1>
+    <p class="page-subtitle">Recording a sale snapshots the product's current cost and subtracts sold units from stock.</p>
+  </div>
+</div>
+
+<div class="grid-sidebar-form">
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Record Sale</h2>
+    </div>
+    <div class="panel-body">
+      {% if products %}
+        <form class="form-stack" method="post" novalidate>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+          <div class="field">
+            <label for="product_id">Product *</label>
+            <select id="product_id" name="product_id" data-sale-product required class="{% if errors.product_id %}has-error{% endif %}">
+              <option value="">Select a product...</option>
+              {% for p in products %}
+                <option value="{{ p.id }}" data-price="{{ p.selling_price }}" {% if form_data.product_id == (p.id | string) %}selected{% endif %}>
+                  {{ p.sku }} — {{ p.name }} ({{ p.stock_quantity }} in stock)
+                </option>
+              {% endfor %}
+            </select>
+            {% if errors.product_id %}<span class="field-error">{{ errors.product_id }}</span>{% endif %}
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="quantity">Quantity *</label>
+              <input id="quantity" name="quantity" type="number" min="1" step="1" required value="{{ form_data.quantity }}" class="{% if errors.quantity %}has-error{% endif %}">
+              {% if errors.quantity %}<span class="field-error">{{ errors.quantity }}</span>{% endif %}
+            </div>
+
+            <div class="field">
+              <label for="actual_selling_price">Actual Price ({{ currency_symbol }}) *</label>
+              <input id="actual_selling_price" name="actual_selling_price" type="text" inputmode="decimal" data-sale-price required value="{{ form_data.actual_selling_price }}" class="{% if errors.actual_selling_price %}has-error{% endif %}" placeholder="0.00">
+              {% if errors.actual_selling_price %}<span class="field-error">{{ errors.actual_selling_price }}</span>{% endif %}
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="sale_date">Sale Date *</label>
+            <input id="sale_date" name="sale_date" type="date" max="{{ today_iso }}" required value="{{ form_data.sale_date }}" class="{% if errors.sale_date %}has-error{% endif %}">
+            {% if errors.sale_date %}<span class="field-error">{{ errors.sale_date }}</span>{% endif %}
+          </div>
+
+          <button type="submit" class="btn btn-primary">Record Sale</button>
+        </form>
+      {% else %}
+        <div class="empty-state">
+          <h3>Add a product first</h3>
+          <p>You need at least one product in your catalog before recording a sale.</p>
+          <a class="btn btn-primary btn-sm" href="{{ url_for('products.create_view') }}">Add Product</a>
+        </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">History ({{ sales | length }})</h2>
+    </div>
+    {% if sales %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Product</th>
+              <th class="num">Qty</th>
+              <th class="num">Sold At</th>
+              <th class="num">Cost Snapshot</th>
+              <th class="num">Revenue</th>
+              <th class="num">Profit</th>
+              <th class="num">Margin</th>
+              <th class="num">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for sale in sales %}
+              <tr>
+                <td class="mono">{{ sale.sale_date }}</td>
+                <td>
+                  <div>{{ sale.product_name }}</div>
+                  <div class="mono text-muted">{{ sale.product_sku }}{% if sale.product_id is none %} (deleted){% endif %}</div>
+                </td>
+                <td class="num">{{ sale.quantity }}</td>
+                <td class="num">{{ sale.actual_selling_price | money }}</td>
+                <td class="num">{{ sale.metrics.unit_cost | money }}</td>
+                <td class="num">{{ sale.metrics.revenue | money }}</td>
+                <td class="num {% if sale.metrics.is_loss_making %}text-danger{% elif sale.metrics.gross_profit > 0 %}text-success{% endif %}">
+                  {{ sale.metrics.gross_profit | money }}
+                </td>
+                <td class="num">{{ sale.metrics.margin_pct | pct }}</td>
+                <td class="num">
+                  <form class="inline-form" method="post" action="{{ url_for('sales.delete_view', sale_id=sale.id) }}" data-confirm="Remove sale #{{ sale.id }} ({{ sale.product_sku }})? If the product still exists, {{ sale.quantity }} unit(s) will be restored to stock.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-danger btn-sm">Undo</button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h3>No sales recorded</h3>
+        <p>Use the form to record your first sale and see exact revenue, cost, and gross profit.</p>
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

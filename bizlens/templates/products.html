@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}Products{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Products</h1>
+    <p class="page-subtitle">Manage SKU pricing, landed costs (purchase + extra cost per unit), and stock on hand.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">+ Add Product</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">Catalog ({{ products | length }})</h2>
+    <form class="toolbar" method="get" action="{{ url_for('products.list_view') }}">
+      <input type="search" name="q" value="{{ search }}" placeholder="Search SKU or name..." aria-label="Search SKU or name">
+      <button type="submit" class="btn btn-sm">Search</button>
+      {% if search %}
+        <a class="btn btn-sm" href="{{ url_for('products.list_view') }}">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+
+  {% if products %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>SKU</th>
+            <th>Name</th>
+            <th class="num">Purchase</th>
+            <th class="num">Extra/Unit</th>
+            <th class="num">Landed Cost</th>
+            <th class="num">Sell Price</th>
+            <th class="num">Unit Profit</th>
+            <th class="num">Margin</th>
+            <th class="num">Stock</th>
+            <th class="num">Inv. Value</th>
+            <th class="num">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in products %}
+            <tr>
+              <td class="mono">{{ p.sku }}</td>
+              <td>
+                <div>{{ p.name }}</div>
+                {% if p.metrics.is_zero_price %}
+                  <span class="badge badge-warning">Zero price</span>
+                {% elif p.metrics.is_loss_making %}
+                  <span class="badge badge-danger">Loss-making</span>
+                {% endif %}
+              </td>
+              <td class="num">{{ p.purchase_cost | money }}</td>
+              <td class="num">{{ p.extra_cost_per_unit | money }}</td>
+              <td class="num">{{ p.metrics.unit_cost | money }}</td>
+              <td class="num">{{ p.selling_price | money }}</td>
+              <td class="num {% if p.metrics.is_loss_making %}text-danger{% elif p.metrics.unit_profit > 0 %}text-success{% endif %}">
+                {{ p.metrics.unit_profit | money }}
+              </td>
+              <td class="num">{{ p.metrics.margin_pct | pct }}</td>
+              <td class="num">{{ p.stock_quantity }}</td>
+              <td class="num">{{ p.metrics.inventory_cost_value | money }}</td>
+              <td class="num">
+                <div class="row-actions">
+                  <a class="btn btn-sm" href="{{ url_for('products.edit_view', product_id=p.id) }}">Edit</a>
+                  <form class="inline-form" method="post" action="{{ url_for('products.delete_view', product_id=p.id) }}" data-confirm="Delete {{ p.name }} ({{ p.sku }})? Historical sales records will be preserved with their original cost snapshot.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      {% if search %}
+        <h3>No products match "{{ search }}"</h3>
+        <p>Try a different SKU or product name.</p>
+        <a class="btn btn-sm" href="{{ url_for('products.list_view') }}">Show all products</a>
+      {% else %}
+        <h3>No products yet</h3>
+        <p>Add your products with purchase cost, selling price, extra unit costs, and current stock quantity.</p>
+        <a class="btn btn-primary" href="{{ url_for('products.create_view') }}">Add First Product</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}
