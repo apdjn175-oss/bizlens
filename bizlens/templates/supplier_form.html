@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'edit' %}Edit Supplier{% else %}Add Supplier{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">{% if mode == 'edit' %}Edit Supplier{% else %}Add Supplier{% endif %}</h1>
+    <p class="page-subtitle">Store vendor contact details for purchase orders and stock receiving.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('suppliers.list_view') }}">Back to Suppliers</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <form class="form-stack" method="post" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="name">Supplier Name *</label>
+          <input id="name" name="name" type="text" maxlength="120" required value="{{ form_data.name }}" class="{% if errors.name %}has-error{% endif %}" placeholder="e.g. Northwind Coffee Wholesale">
+          {% if errors.name %}<span class="field-error">{{ errors.name }}</span>{% endif %}
+        </div>
+
+        <div class="field">
+          <label for="contact_name">Contact Person</label>
+          <input id="contact_name" name="contact_name" type="text" maxlength="120" value="{{ form_data.contact_name }}" class="{% if errors.contact_name %}has-error{% endif %}" placeholder="e.g. Maya Patel">
+          {% if errors.contact_name %}<span class="field-error">{{ errors.contact_name }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="field">
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" maxlength="120" value="{{ form_data.email }}" class="{% if errors.email %}has-error{% endif %}" placeholder="orders@example.com">
+          {% if errors.email %}<span class="field-error">{{ errors.email }}</span>{% endif %}
+        </div>
+
+        <div class="field">
+          <label for="phone">Phone</label>
+          <input id="phone" name="phone" type="text" maxlength="40" value="{{ form_data.phone }}" class="{% if errors.phone %}has-error{% endif %}" placeholder="+1 555-0100">
+          {% if errors.phone %}<span class="field-error">{{ errors.phone }}</span>{% endif %}
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="notes">Notes</label>
+        <input id="notes" name="notes" type="text" maxlength="200" value="{{ form_data.notes }}" class="{% if errors.notes %}has-error{% endif %}" placeholder="Lead time, payment terms, delivery days...">
+        {% if errors.notes %}<span class="field-error">{{ errors.notes }}</span>{% endif %}
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{% if mode == 'edit' %}Save Changes{% else %}Create Supplier{% endif %}</button>
+        <a class="btn" href="{{ url_for('suppliers.list_view') }}">Cancel</a>
+      </div>
+    </form>
+  </div>
+</section>
+{% endblock %}

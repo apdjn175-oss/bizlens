@@ -10,10 +10,12 @@ from typing import Any, Mapping
 
 from bizlens.calculations import HUNDRED, ZERO, round_money, round_pct
 from bizlens.config import (
+    MAX_CONTACT_LENGTH,
     MAX_DEAD_STOCK_DAYS,
     MAX_MONEY_VALUE,
     MAX_NOTE_LENGTH,
     MAX_QUANTITY,
+    MAX_REF_LENGTH,
     MAX_SKU_LENGTH,
     MAX_TEXT_LENGTH,
     MIN_DEAD_STOCK_DAYS,
@@ -363,3 +365,123 @@ def validate_reorder_threshold(raw: Any, default: int = 5) -> tuple[int, str | N
     if err or value is None:
         return default, err
     return value, None
+
+
+EMAIL_SIMPLE_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def validate_supplier_form(form: Mapping[str, Any]) -> ValidationResult:
+    """Validate supplier creation or edit form data."""
+    data: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    name = _clean_text(form.get("name"))
+    if not name:
+        errors["name"] = "Supplier name is required."
+    elif len(name) > MAX_TEXT_LENGTH:
+        errors["name"] = f"Supplier name cannot exceed {MAX_TEXT_LENGTH} characters."
+    else:
+        data["name"] = name
+
+    contact_name = _clean_text(form.get("contact_name"))
+    if len(contact_name) > MAX_CONTACT_LENGTH:
+        errors["contact_name"] = f"Contact name cannot exceed {MAX_CONTACT_LENGTH} characters."
+    else:
+        data["contact_name"] = contact_name
+
+    email = _clean_text(form.get("email"))
+    if email:
+        if len(email) > MAX_CONTACT_LENGTH:
+            errors["email"] = f"Email cannot exceed {MAX_CONTACT_LENGTH} characters."
+        elif not EMAIL_SIMPLE_PATTERN.fullmatch(email):
+            errors["email"] = "Please enter a valid email address."
+        else:
+            data["email"] = email
+    else:
+        data["email"] = ""
+
+    phone = _clean_text(form.get("phone"))
+    if len(phone) > 40:
+        errors["phone"] = "Phone number cannot exceed 40 characters."
+    else:
+        data["phone"] = phone
+
+    notes, note_err = validate_note(form.get("notes"), field_label="Notes")
+    if note_err:
+        errors["notes"] = note_err
+    else:
+        data["notes"] = notes
+
+    return ValidationResult(data=data, errors=errors)
+
+
+def validate_purchase_form(
+    form: Mapping[str, Any],
+    *,
+    today: date | None = None,
+) -> ValidationResult:
+    """Validate purchase entry / edit form data."""
+    data: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    supplier_id, err = validate_integer(
+        form.get("supplier_id"), "Supplier", min_value=1, max_value=1_000_000_000
+    )
+    if err:
+        errors["supplier_id"] = "Please select a valid supplier."
+    else:
+        data["supplier_id"] = supplier_id
+
+    product_id, err = validate_integer(
+        form.get("product_id"), "Product", min_value=1, max_value=1_000_000_000
+    )
+    if err:
+        errors["product_id"] = "Please select a valid product."
+    else:
+        data["product_id"] = product_id
+
+    quantity, err = validate_integer(
+        form.get("quantity"), "Quantity", min_value=1, max_value=MAX_QUANTITY
+    )
+    if err:
+        errors["quantity"] = err
+    else:
+        data["quantity"] = quantity
+
+    unit_cost, err = validate_money(form.get("unit_cost"), "Unit cost", allow_zero=True)
+    if err:
+        errors["unit_cost"] = err
+    else:
+        data["unit_cost"] = unit_cost
+
+    extra_raw = _clean_text(form.get("extra_cost_per_unit"))
+    if extra_raw == "":
+        data["extra_cost_per_unit"] = ZERO
+    else:
+        extra_cost, err = validate_money(extra_raw, "Extra cost per unit", allow_zero=True)
+        if err:
+            errors["extra_cost_per_unit"] = err
+        else:
+            data["extra_cost_per_unit"] = extra_cost
+
+    reference_number = _clean_text(form.get("reference_number"))
+    if len(reference_number) > MAX_REF_LENGTH:
+        errors["reference_number"] = f"Reference number cannot exceed {MAX_REF_LENGTH} characters."
+    else:
+        data["reference_number"] = reference_number
+
+    purchase_date, err = validate_date(
+        form.get("purchase_date"), "Purchase date", allow_future=False, today=today
+    )
+    if err:
+        errors["purchase_date"] = err
+    else:
+        data["purchase_date"] = purchase_date
+
+    note, note_err = validate_note(form.get("note"), field_label="Note")
+    if note_err:
+        errors["note"] = note_err
+    else:
+        data["note"] = note
+
+    return ValidationResult(data=data, errors=errors)

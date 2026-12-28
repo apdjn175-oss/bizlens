@@ -5,7 +5,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Inventory Movement History</h1>
-    <p class="page-subtitle">Immutable audit log of stock changes recorded from sales, sale deletions, manual adjustments, opening stock, and CSV imports.</p>
+    <p class="page-subtitle">Immutable audit log of stock changes recorded from sales, sale deletions, purchases, manual adjustments, opening stock, and CSV imports.</p>
   </div>
   <div class="header-actions">
     <a class="btn" href="{{ url_for('stock_alerts.index') }}">Stock Alerts</a>
@@ -150,6 +150,10 @@
                     <span class="badge badge-success">CSV Import</span>
                   {% elif m.reason == 'initial_stock' %}
                     <span class="badge badge-success">Initial Stock</span>
+                  {% elif m.reason == 'purchase_received' %}
+                    <span class="badge badge-success">Purchase Received</span>
+                  {% elif m.reason == 'purchase_reversed' %}
+                    <span class="badge badge-danger">Purchase Reversed</span>
                   {% else %}
                     <span class="badge badge-neutral">{{ m.reason }}</span>
                   {% endif %}

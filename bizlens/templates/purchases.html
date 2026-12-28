@@ -1,0 +1,278 @@
+{% extends "base.html" %}
+{% block title %}Purchases{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Purchases</h1>
+    <p class="page-subtitle">Track supplier orders and stock receiving. Purchase costs are recorded for history and do not automatically overwrite product costs or past sales profits.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('suppliers.list_view') }}">Suppliers</a>
+    <a class="btn" href="{{ url_for('movements.index') }}">Stock History</a>
+  </div>
+</div>
+
+<section class="kpi-grid" aria-label="Purchase summary">
+  <div class="kpi-card">
+    <div class="kpi-label">Purchases Shown</div>
+    <div class="kpi-value">{{ summary.total_count }}</div>
+    <div class="kpi-meta">{{ summary.reversed_count }} reversed</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Pending (Ordered)</div>
+    <div class="kpi-value {% if summary.ordered_count > 0 %}text-warning{% endif %}">{{ summary.ordered_count }}</div>
+    <div class="kpi-meta">Value: {{ summary.ordered_spend | money }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Received</div>
+    <div class="kpi-value positive">{{ summary.received_count }}</div>
+    <div class="kpi-meta">Stock added to catalog</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Received Spend</div>
+    <div class="kpi-value">{{ summary.received_spend | money }}</div>
+    <div class="kpi-meta">Excludes ordered &amp; reversed</div>
+  </div>
+</section>
+
+<div class="grid-sidebar-form">
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">New Purchase</h2>
+      <span class="badge badge-neutral">1 SKU / entry</span>
+    </div>
+    <div class="panel-body">
+      {% if not suppliers %}
+        <div class="empty-state">
+          <h3>Add a supplier first</h3>
+          <p>A supplier record is required before creating a purchase entry.</p>
+          <a class="btn btn-primary btn-sm" href="{{ url_for('suppliers.create_view') }}">Add Supplier</a>
+        </div>
+      {% elif not products %}
+        <div class="empty-state">
+          <h3>Add a product first</h3>
+          <p>You need at least one product in your catalog before recording a purchase.</p>
+          <a class="btn btn-primary btn-sm" href="{{ url_for('products.create_view') }}">Add Product</a>
+        </div>
+      {% else %}
+        {% if duplicates %}
+          <div class="banner banner-warning">
+            <strong>Possible duplicate purchase detected:</strong>
+            <ul class="compact-list">
+              {% for d in duplicates %}
+                <li>Purchase #{{ d.id }} ({{ d.status }}) — {{ d.supplier_name }}, {{ d.product_sku }}, Ref <code>{{ d.reference_number }}</code>, {{ d.purchase_date }}, Qty {{ d.quantity }}, {{ d.total_cost | money }}</li>
+              {% endfor %}
+            </ul>
+            Tick the confirmation box below only if you intentionally want to record this duplicate.
+          </div>
+          <br>
+        {% endif %}
+
+        <form class="form-stack" method="post" action="{{ url_for('purchases.index') }}" novalidate>
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+          <div class="field">
+            <label for="supplier_id">Supplier *</label>
+            <select id="supplier_id" name="supplier_id" required class="{% if errors.supplier_id %}has-error{% endif %}">
+              <option value="">Select a supplier...</option>
+              {% for s in suppliers %}
+                <option value="{{ s.id }}" {% if form_data.supplier_id == (s.id | string) %}selected{% endif %}>{{ s.name }}</option>
+              {% endfor %}
+            </select>
+            {% if errors.supplier_id %}<span class="field-error">{{ errors.supplier_id }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label for="purchase_product_id">Product *</label>
+            <select id="purchase_product_id" name="product_id" data-purchase-product required class="{% if errors.product_id %}has-error{% endif %}">
+              <option value="">Select a product...</option>
+              {% for p in products %}
+                <option value="{{ p.id }}"
+                        data-unit-cost="{{ p.purchase_cost }}"
+                        data-extra-cost="{{ p.extra_cost_per_unit }}"
+                        {% if form_data.product_id == (p.id | string) %}selected{% endif %}>
+                  {{ p.sku }} — {{ p.name }} ({{ p.stock_quantity }} in stock)
+                </option>
+              {% endfor %}
+            </select>
+            {% if errors.product_id %}<span class="field-error">{{ errors.product_id }}</span>{% endif %}
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="quantity">Quantity *</label>
+              <input id="quantity" name="quantity" type="number" min="1" step="1" required value="{{ form_data.quantity }}" class="{% if errors.quantity %}has-error{% endif %}">
+              {% if errors.quantity %}<span class="field-error">{{ errors.quantity }}</span>{% endif %}
+            </div>
+
+            <div class="field">
+              <label for="purchase_date">Purchase Date *</label>
+              <input id="purchase_date" name="purchase_date" type="date" max="{{ today_iso }}" required value="{{ form_data.purchase_date }}" class="{% if errors.purchase_date %}has-error{% endif %}">
+              {% if errors.purchase_date %}<span class="field-error">{{ errors.purchase_date }}</span>{% endif %}
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <label for="purchase_unit_cost">Unit Cost ({{ currency_symbol }}) *</label>
+              <input id="purchase_unit_cost" name="unit_cost" type="text" inputmode="decimal" data-purchase-unit-cost required value="{{ form_data.unit_cost }}" class="{% if errors.unit_cost %}has-error{% endif %}" placeholder="0.00">
+              {% if errors.unit_cost %}<span class="field-error">{{ errors.unit_cost }}</span>{% endif %}
+            </div>
+
+            <div class="field">
+              <label for="purchase_extra_cost">Extra Cost / Unit ({{ currency_symbol }})</label>
+              <input id="purchase_extra_cost" name="extra_cost_per_unit" type="text" inputmode="decimal" data-purchase-extra-cost value="{{ form_data.extra_cost_per_unit }}" class="{% if errors.extra_cost_per_unit %}has-error{% endif %}" placeholder="0.00">
+              {% if errors.extra_cost_per_unit %}<span class="field-error">{{ errors.extra_cost_per_unit }}</span>{% endif %}
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="reference_number">Invoice / Reference # (Optional)</label>
+            <input id="reference_number" name="reference_number" type="text" maxlength="60" value="{{ form_data.reference_number }}" class="{% if errors.reference_number %}has-error{% endif %}" placeholder="e.g. INV-2026-104">
+            {% if errors.reference_number %}<span class="field-error">{{ errors.reference_number }}</span>{% endif %}
+          </div>
+
+          <div class="field">
+            <label for="note">Note (Optional)</label>
+            <input id="note" name="note" type="text" maxlength="200" value="{{ form_data.note }}" class="{% if errors.note %}has-error{% endif %}" placeholder="Delivery batch, packing note...">
+            {% if errors.note %}<span class="field-error">{{ errors.note }}</span>{% endif %}
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" name="receive_now" value="1" {% if receive_now %}checked{% endif %}>
+            <span>Stock already received (add to inventory now)</span>
+          </label>
+
+          {% if duplicates %}
+            <label class="checkbox-row checkbox-warning">
+              <input type="checkbox" name="confirm_duplicate" value="1" {% if confirm_duplicate %}checked{% endif %}>
+              <span>I confirm this is an intentional duplicate purchase</span>
+            </label>
+          {% endif %}
+
+          <button type="submit" class="btn btn-primary">Save Purchase</button>
+          <span class="field-hint">Product unit cost stays manual. Historical sales profit reports are never altered.</span>
+        </form>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Purchase History ({{ purchases | length }})</h2>
+      <form class="toolbar" method="get" action="{{ url_for('purchases.index') }}">
+        <select name="status" aria-label="Filter by status">
+          <option value="all" {% if filters.raw_status == 'all' %}selected{% endif %}>All statuses</option>
+          <option value="ordered" {% if filters.raw_status == 'ordered' %}selected{% endif %}>Ordered</option>
+          <option value="received" {% if filters.raw_status == 'received' %}selected{% endif %}>Received</option>
+          <option value="reversed" {% if filters.raw_status == 'reversed' %}selected{% endif %}>Reversed</option>
+        </select>
+        <select name="filter_supplier" aria-label="Filter by supplier">
+          <option value="">All suppliers</option>
+          {% for s in suppliers %}
+            <option value="{{ s.id }}" {% if filters.raw_supplier == (s.id | string) %}selected{% endif %}>{{ s.name }}</option>
+          {% endfor %}
+        </select>
+        <input type="search" name="q" value="{{ filters.search }}" placeholder="Ref #, SKU, supplier..." aria-label="Search purchases">
+        <button type="submit" class="btn btn-sm">Filter</button>
+        {% if filters.has_active_filter %}
+          <a class="btn btn-sm" href="{{ url_for('purchases.index') }}">Clear</a>
+        {% endif %}
+      </form>
+    </div>
+
+    {% if filters.filter_errors %}
+      <div class="panel-body">
+        <div class="banner banner-error">
+          <ul class="compact-list">
+            {% for err in filters.filter_errors %}<li>{{ err }}</li>{% endfor %}
+          </ul>
+        </div>
+      </div>
+    {% endif %}
+
+    {% if purchases %}
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Date</th>
+              <th>Supplier</th>
+              <th>Product</th>
+              <th>Status</th>
+              <th class="num">Qty</th>
+              <th class="num">Unit + Extra</th>
+              <th class="num">Total</th>
+              <th class="num">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for p in purchases %}
+              <tr>
+                <td class="mono">{{ p.id }}</td>
+                <td class="mono">
+                  <div>{{ p.purchase_date }}</div>
+                  {% if p.reference_number %}
+                    <div class="text-muted">{{ p.reference_number }}</div>
+                  {% endif %}
+                </td>
+                <td>
+                  <div>{{ p.supplier_name }}{% if p.supplier_id is none %} <span class="text-muted">(deleted)</span>{% endif %}</div>
+                </td>
+                <td>
+                  <div>{{ p.product_name }}</div>
+                  <div class="mono text-muted">{{ p.product_sku }}{% if p.product_id is none %} (deleted){% endif %}</div>
+                </td>
+                <td>
+                  {% if p.status == 'ordered' %}
+                    <span class="badge badge-warning">Ordered</span>
+                  {% elif p.status == 'received' %}
+                    <span class="badge badge-success">Received</span>
+                  {% else %}
+                    <span class="badge badge-danger">Reversed</span>
+                  {% endif %}
+                </td>
+                <td class="num">{{ p.quantity }}</td>
+                <td class="num">{{ p.unit_cost | money }} + {{ p.extra_cost_per_unit | money }}</td>
+                <td class="num"><strong>{{ p.total_cost | money }}</strong></td>
+                <td class="num">
+                  <div class="row-actions">
+                    {% if p.status == 'ordered' %}
+                      <form class="inline-form" method="post" action="{{ url_for('purchases.receive_view', purchase_id=p.id) }}" data-confirm="Mark Purchase #{{ p.id }} received and add {{ p.quantity }} unit(s) of {{ p.product_sku }} to stock?">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-primary btn-sm">Receive</button>
+                      </form>
+                      <a class="btn btn-sm" href="{{ url_for('purchases.edit_view', purchase_id=p.id) }}">Edit</a>
+                      <form class="inline-form" method="post" action="{{ url_for('purchases.delete_view', purchase_id=p.id) }}" data-confirm="Delete ordered Purchase #{{ p.id }}? No stock has been received.">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                      </form>
+                    {% elif p.status == 'received' %}
+                      <form class="inline-form" method="post" action="{{ url_for('purchases.reverse_view', purchase_id=p.id) }}" data-confirm="Reverse Purchase #{{ p.id }} and subtract {{ p.quantity }} unit(s) from stock? The purchase history record will be preserved as Reversed.">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-danger btn-sm">Reverse</button>
+                      </form>
+                    {% else %}
+                      <span class="text-muted">History kept</span>
+                    {% endif %}
+                  </div>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="empty-state">
+        <h3>{% if filters.has_active_filter %}No purchases match your filters{% else %}No purchases recorded yet{% endif %}</h3>
+        <p>{% if filters.has_active_filter %}Try clearing your status, supplier, or search filters.{% else %}Create a supplier order on the left to track pending deliveries and stock receiving.{% endif %}</p>
+        {% if filters.has_active_filter %}
+          <a class="btn btn-sm" href="{{ url_for('purchases.index') }}">Clear Filters</a>
+        {% endif %}
+      </div>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

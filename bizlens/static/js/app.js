@@ -37,6 +37,27 @@ document.addEventListener("DOMContentLoaded", function () {
     });
   }
 
+  // Purchase form: prefill current unit/extra cost when selecting a product
+  const purchaseProductSelect = document.querySelector("[data-purchase-product]");
+  const purchaseUnitCost = document.querySelector("[data-purchase-unit-cost]");
+  const purchaseExtraCost = document.querySelector("[data-purchase-extra-cost]");
+  if (purchaseProductSelect && purchaseUnitCost && purchaseExtraCost) {
+    purchaseProductSelect.addEventListener("change", function () {
+      const selected = purchaseProductSelect.options[purchaseProductSelect.selectedIndex];
+      if (!selected || !selected.value) {
+        return;
+      }
+      const unitCost = selected.getAttribute("data-unit-cost");
+      const extraCost = selected.getAttribute("data-extra-cost");
+      if (unitCost !== null && unitCost !== "") {
+        purchaseUnitCost.value = unitCost;
+      }
+      if (extraCost !== null && extraCost !== "") {
+        purchaseExtraCost.value = extraCost;
+      }
+    });
+  }
+
   // Discount simulator: fill product cost/price inputs from selected catalog item
   const simProductSelect = document.querySelector("[data-sim-product]");
   if (simProductSelect) {

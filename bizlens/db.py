@@ -30,8 +30,24 @@ class SaleNotFoundError(BizLensDBError):
     """Raised when a requested sale ID does not exist."""
 
 
+class DuplicateSupplierError(BizLensDBError):
+    """Raised when attempting to save a supplier with an existing name."""
+
+
+class SupplierNotFoundError(BizLensDBError):
+    """Raised when a requested supplier ID does not exist."""
+
+
+class PurchaseNotFoundError(BizLensDBError):
+    """Raised when a requested purchase ID does not exist."""
+
+
+class InvalidPurchaseStateError(BizLensDBError):
+    """Raised when a purchase action is not allowed for its current status."""
+
+
 class InsufficientStockError(BizLensDBError):
-    """Raised when a sale requests more units than are currently in stock."""
+    """Raised when an operation requests more units than are currently in stock."""
 
     def __init__(self, available: int, requested: int, sku: str) -> None:
         self.available = available
@@ -76,14 +92,57 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS suppliers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    contact_name TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    supplier_id INTEGER NULL,
+    supplier_name TEXT NOT NULL,
+    product_id INTEGER NULL,
+    product_sku TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    reference_number TEXT NOT NULL DEFAULT '',
+    quantity INTEGER NOT NULL CHECK (quantity > 0),
+    unit_cost TEXT NOT NULL,
+    extra_cost_per_unit TEXT NOT NULL DEFAULT '0.00',
+    total_cost TEXT NOT NULL,
+    purchase_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('ordered', 'received', 'reversed')),
+    received_at TEXT NULL,
+    reversed_at TEXT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE SET NULL,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS inventory_movements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     product_id INTEGER NULL,
     product_sku TEXT NOT NULL,
     product_name TEXT NOT NULL,
     sale_id INTEGER NULL,
+    purchase_id INTEGER NULL,
     reason TEXT NOT NULL CHECK (
-        reason IN ('sale', 'sale_deleted', 'manual_adjustment', 'initial_stock', 'csv_import')
+        reason IN (
+            'sale',
+            'sale_deleted',
+            'manual_adjustment',
+            'initial_stock',
+            'csv_import',
+            'purchase_received',
+            'purchase_reversed'
+        )
     ),
     quantity_change INTEGER NOT NULL CHECK (quantity_change != 0),
     stock_before INTEGER NOT NULL CHECK (stock_before >= 0),
@@ -92,12 +151,20 @@ CREATE TABLE IF NOT EXISTS inventory_movements (
     created_at TEXT NOT NULL,
     CHECK (stock_after = stock_before + quantity_change),
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
-    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL
+    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL,
+    FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE SET NULL
 );
+"""
 
+INDEXES_SQL = """
 CREATE INDEX IF NOT EXISTS idx_sales_product_id ON sales(product_id);
 CREATE INDEX IF NOT EXISTS idx_sales_sale_date ON sales(sale_date);
+CREATE INDEX IF NOT EXISTS idx_purchases_supplier_id ON purchases(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_purchases_product_id ON purchases(product_id);
+CREATE INDEX IF NOT EXISTS idx_purchases_purchase_date ON purchases(purchase_date);
+CREATE INDEX IF NOT EXISTS idx_purchases_status ON purchases(status);
 CREATE INDEX IF NOT EXISTS idx_movements_product_id ON inventory_movements(product_id);
+CREATE INDEX IF NOT EXISTS idx_movements_purchase_id ON inventory_movements(purchase_id);
 CREATE INDEX IF NOT EXISTS idx_movements_created_at ON inventory_movements(created_at);
 CREATE INDEX IF NOT EXISTS idx_movements_reason ON inventory_movements(reason);
 """
@@ -122,6 +189,93 @@ def get_connection(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_inventory_movements_for_purchases(conn: sqlite3.Connection) -> None:
+    """Safely rebuild inventory_movements to allow purchase_id and purchase reasons."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'inventory_movements'"
+    ).fetchone()
+    if row is None or not row["sql"]:
+        return
+
+    table_sql = str(row["sql"])
+    if "purchase_received" in table_sql and "purchase_id" in table_sql:
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.execute("BEGIN;")
+        conn.execute(
+            """
+            CREATE TABLE inventory_movements_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NULL,
+                product_sku TEXT NOT NULL,
+                product_name TEXT NOT NULL,
+                sale_id INTEGER NULL,
+                purchase_id INTEGER NULL,
+                reason TEXT NOT NULL CHECK (
+                    reason IN (
+                        'sale',
+                        'sale_deleted',
+                        'manual_adjustment',
+                        'initial_stock',
+                        'csv_import',
+                        'purchase_received',
+                        'purchase_reversed'
+                    )
+                ),
+                quantity_change INTEGER NOT NULL CHECK (quantity_change != 0),
+                stock_before INTEGER NOT NULL CHECK (stock_before >= 0),
+                stock_after INTEGER NOT NULL CHECK (stock_after >= 0),
+                note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                CHECK (stock_after = stock_before + quantity_change),
+                FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE SET NULL,
+                FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE SET NULL,
+                FOREIGN KEY (purchase_id) REFERENCES purchases(id) ON DELETE SET NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO inventory_movements_new (
+                id, product_id, product_sku, product_name, sale_id, purchase_id,
+                reason, quantity_change, stock_before, stock_after, note, created_at
+            )
+            SELECT
+                id, product_id, product_sku, product_name, sale_id, NULL,
+                reason, quantity_change, stock_before, stock_after, note, created_at
+            FROM inventory_movements
+            ORDER BY id ASC
+            """
+        )
+        conn.execute("DROP TABLE inventory_movements")
+        conn.execute("ALTER TABLE inventory_movements_new RENAME TO inventory_movements")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_movements_product_id ON inventory_movements(product_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_movements_purchase_id ON inventory_movements(purchase_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_movements_created_at ON inventory_movements(created_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_movements_reason ON inventory_movements(reason)"
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")
+
+    fk_errors = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_errors:
+        raise RuntimeError(f"Foreign key check failed after migration: {fk_errors!r}")
+
+
 def _migrate_schema(conn: sqlite3.Connection) -> None:
     """Apply safe, idempotent in-place schema upgrades for existing databases."""
     columns = {
@@ -132,15 +286,18 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "ALTER TABLE products ADD COLUMN reorder_level INTEGER NULL CHECK (reorder_level >= 0)"
         )
+    conn.commit()
+    _migrate_inventory_movements_for_purchases(conn)
 
 
 def init_db(db_path: str | Path) -> None:
-    """Create database tables, indexes, and apply safe migrations if needed."""
+    """Create database tables, apply safe migrations, and ensure indexes exist."""
     conn = get_connection(db_path)
     try:
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.executescript(SCHEMA_SQL)
         _migrate_schema(conn)
+        conn.executescript(INDEXES_SQL)
         conn.commit()
     finally:
         conn.close()
@@ -296,6 +453,7 @@ def _insert_movement(
     stock_after: int,
     created_at: str,
     sale_id: int | None = None,
+    purchase_id: int | None = None,
     note: str = "",
 ) -> None:
     """Append an inventory movement row inside the caller's active transaction."""
@@ -305,17 +463,18 @@ def _insert_movement(
     conn.execute(
         """
         INSERT INTO inventory_movements (
-            product_id, product_sku, product_name, sale_id,
+            product_id, product_sku, product_name, sale_id, purchase_id,
             reason, quantity_change, stock_before, stock_after,
             note, created_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             product_id,
             product_sku.strip().upper(),
             product_name.strip(),
             sale_id,
+            purchase_id,
             reason,
             delta,
             int(stock_before),
@@ -783,7 +942,7 @@ def list_inventory_movements(
 
     rows = conn.execute(
         f"""
-        SELECT id, product_id, product_sku, product_name, sale_id,
+        SELECT id, product_id, product_sku, product_name, sale_id, purchase_id,
                reason, quantity_change, stock_before, stock_after,
                note, created_at
         FROM inventory_movements
@@ -796,9 +955,615 @@ def list_inventory_movements(
     return [dict(r) for r in rows], total_count, summary
 
 
+# ---------------------------------------------------------------------------
+# Suppliers & Purchases
+# ---------------------------------------------------------------------------
+
+def _purchase_note(prefix: str, purchase_id: int, reference_number: str) -> str:
+    ref = reference_number.strip()
+    if ref:
+        return f"Purchase #{purchase_id} {prefix} (Ref: {ref})"
+    return f"Purchase #{purchase_id} {prefix}"
+
+
+def _calc_purchase_total(
+    quantity: int,
+    unit_cost: Decimal,
+    extra_cost_per_unit: Decimal,
+) -> Decimal:
+    return round_money((round_money(unit_cost) + round_money(extra_cost_per_unit)) * int(quantity))
+
+
+def list_suppliers(conn: sqlite3.Connection, search: str = "") -> list[dict[str, Any]]:
+    """List suppliers with active/received purchase counts and Decimal spend totals."""
+    term = search.strip()
+    if term:
+        like_term = f"%{term}%"
+        rows = conn.execute(
+            """
+            SELECT id, name, contact_name, email, phone, notes, created_at, updated_at
+            FROM suppliers
+            WHERE name LIKE ? OR contact_name LIKE ? OR email LIKE ? OR phone LIKE ?
+            ORDER BY name COLLATE NOCASE ASC
+            """,
+            (like_term, like_term, like_term, like_term),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT id, name, contact_name, email, phone, notes, created_at, updated_at
+            FROM suppliers
+            ORDER BY name COLLATE NOCASE ASC
+            """
+        ).fetchall()
+
+    purchase_rows = conn.execute(
+        "SELECT supplier_id, status, total_cost FROM purchases WHERE supplier_id IS NOT NULL"
+    ).fetchall()
+
+    stats: dict[int, dict[str, Any]] = {}
+    for pr in purchase_rows:
+        sid = int(pr["supplier_id"])
+        bucket = stats.setdefault(
+            sid,
+            {"purchase_count": 0, "ordered_count": 0, "received_spend": Decimal("0.00")},
+        )
+        bucket["purchase_count"] += 1
+        if pr["status"] == "ordered":
+            bucket["ordered_count"] += 1
+        elif pr["status"] == "received":
+            bucket["received_spend"] += Decimal(str(pr["total_cost"]))
+
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        s_stats = stats.get(int(item["id"]), {"purchase_count": 0, "ordered_count": 0, "received_spend": Decimal("0.00")})
+        item["purchase_count"] = s_stats["purchase_count"]
+        item["ordered_count"] = s_stats["ordered_count"]
+        item["received_spend"] = round_money(s_stats["received_spend"])
+        result.append(item)
+    return result
+
+
+def get_supplier(conn: sqlite3.Connection, supplier_id: int) -> dict[str, Any] | None:
+    """Fetch a single supplier by ID."""
+    row = conn.execute(
+        """
+        SELECT id, name, contact_name, email, phone, notes, created_at, updated_at
+        FROM suppliers
+        WHERE id = ?
+        """,
+        (int(supplier_id),),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
+def create_supplier(
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    contact_name: str = "",
+    email: str = "",
+    phone: str = "",
+    notes: str = "",
+) -> int:
+    """Insert a new supplier and return its row ID."""
+    now = _now_iso()
+    clean_name = name.strip()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO suppliers (
+                    name, contact_name, email, phone, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (clean_name, contact_name.strip(), email.strip(), phone.strip(), notes.strip(), now, now),
+            )
+            return int(cursor.lastrowid)
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateSupplierError(f"A supplier named '{clean_name}' already exists.") from exc
+
+
+def update_supplier(
+    conn: sqlite3.Connection,
+    supplier_id: int,
+    *,
+    name: str,
+    contact_name: str = "",
+    email: str = "",
+    phone: str = "",
+    notes: str = "",
+) -> None:
+    """Update an existing supplier record."""
+    clean_name = name.strip()
+    try:
+        with conn:
+            cursor = conn.execute(
+                """
+                UPDATE suppliers
+                SET name = ?,
+                    contact_name = ?,
+                    email = ?,
+                    phone = ?,
+                    notes = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    clean_name,
+                    contact_name.strip(),
+                    email.strip(),
+                    phone.strip(),
+                    notes.strip(),
+                    _now_iso(),
+                    int(supplier_id),
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise SupplierNotFoundError(f"Supplier {supplier_id} was not found.")
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateSupplierError(f"A supplier named '{clean_name}' already exists.") from exc
+
+
+def delete_supplier(conn: sqlite3.Connection, supplier_id: int) -> dict[str, Any]:
+    """Delete a supplier while preserving historical purchase snapshots."""
+    with conn:
+        existing = get_supplier(conn, int(supplier_id))
+        if existing is None:
+            raise SupplierNotFoundError(f"Supplier {supplier_id} was not found.")
+        conn.execute("DELETE FROM suppliers WHERE id = ?", (int(supplier_id),))
+        return existing
+
+
+def find_duplicate_purchases(
+    conn: sqlite3.Connection,
+    *,
+    supplier_id: int,
+    product_id: int,
+    reference_number: str,
+    purchase_date: date,
+    exclude_id: int | None = None,
+) -> list[dict[str, Any]]:
+    """Find existing purchases matching supplier, product, non-empty ref #, and date."""
+    ref = reference_number.strip()
+    if not ref:
+        return []
+
+    params: list[Any] = [int(supplier_id), int(product_id), ref, purchase_date.isoformat()]
+    exclude_sql = ""
+    if exclude_id is not None:
+        exclude_sql = "AND id != ?"
+        params.append(int(exclude_id))
+
+    rows = conn.execute(
+        f"""
+        SELECT id, supplier_name, product_sku, product_name, reference_number,
+               quantity, total_cost, purchase_date, status
+        FROM purchases
+        WHERE supplier_id = ?
+          AND product_id = ?
+          AND reference_number = ? COLLATE NOCASE
+          AND purchase_date = ?
+          {exclude_sql}
+        ORDER BY id DESC
+        """,
+        tuple(params),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_purchase(conn: sqlite3.Connection, purchase_id: int) -> dict[str, Any] | None:
+    """Fetch a single purchase by ID."""
+    row = conn.execute(
+        """
+        SELECT id, supplier_id, supplier_name, product_id, product_sku, product_name,
+               reference_number, quantity, unit_cost, extra_cost_per_unit, total_cost,
+               purchase_date, status, received_at, reversed_at, note, created_at, updated_at
+        FROM purchases
+        WHERE id = ?
+        """,
+        (int(purchase_id),),
+    ).fetchone()
+    return _row_to_dict(row)
+
+
+def list_purchases(
+    conn: sqlite3.Connection,
+    *,
+    supplier_id: int | None = None,
+    product_id: int | None = None,
+    status: str | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
+    search: str = "",
+) -> list[dict[str, Any]]:
+    """List purchases with parameterized filters ordered newest first."""
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if supplier_id is not None:
+        clauses.append("supplier_id = ?")
+        params.append(int(supplier_id))
+    if product_id is not None:
+        clauses.append("product_id = ?")
+        params.append(int(product_id))
+    if status in {"ordered", "received", "reversed"}:
+        clauses.append("status = ?")
+        params.append(status)
+    if start_date is not None:
+        clauses.append("purchase_date >= ?")
+        params.append(start_date.isoformat())
+    if end_date is not None:
+        clauses.append("purchase_date <= ?")
+        params.append(end_date.isoformat())
+    term = search.strip()
+    if term:
+        like_term = f"%{term}%"
+        clauses.append(
+            "(supplier_name LIKE ? OR product_sku LIKE ? OR product_name LIKE ? OR reference_number LIKE ? OR note LIKE ?)"
+        )
+        params.extend([like_term, like_term, like_term, like_term, like_term])
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"""
+        SELECT id, supplier_id, supplier_name, product_id, product_sku, product_name,
+               reference_number, quantity, unit_cost, extra_cost_per_unit, total_cost,
+               purchase_date, status, received_at, reversed_at, note, created_at, updated_at
+        FROM purchases
+        {where_sql}
+        ORDER BY purchase_date DESC, id DESC
+        """,
+        tuple(params),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def create_purchase(
+    conn: sqlite3.Connection,
+    *,
+    supplier_id: int,
+    product_id: int,
+    quantity: int,
+    unit_cost: Decimal,
+    extra_cost_per_unit: Decimal,
+    reference_number: str = "",
+    purchase_date: date,
+    note: str = "",
+    receive_now: bool = False,
+) -> int:
+    """Create a purchase as 'ordered' (or atomically receive immediately if receive_now=True).
+
+    Does NOT alter products.purchase_cost or products.extra_cost_per_unit.
+    """
+    qty = int(quantity)
+    now = _now_iso()
+    total_cost = _calc_purchase_total(qty, unit_cost, extra_cost_per_unit)
+    clean_ref = reference_number.strip()
+    clean_note = note.strip()
+
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        supplier = get_supplier(conn, int(supplier_id))
+        if supplier is None:
+            raise SupplierNotFoundError(f"Supplier {supplier_id} was not found.")
+
+        product = get_product(conn, int(product_id))
+        if product is None:
+            raise ProductNotFoundError(f"Product {product_id} was not found.")
+
+        status = "received" if receive_now else "ordered"
+        received_at = now if receive_now else None
+
+        cursor = conn.execute(
+            """
+            INSERT INTO purchases (
+                supplier_id, supplier_name, product_id, product_sku, product_name,
+                reference_number, quantity, unit_cost, extra_cost_per_unit, total_cost,
+                purchase_date, status, received_at, reversed_at, note, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+            """,
+            (
+                int(supplier["id"]),
+                str(supplier["name"]),
+                int(product["id"]),
+                str(product["sku"]),
+                str(product["name"]),
+                clean_ref,
+                qty,
+                _money_str(unit_cost),
+                _money_str(extra_cost_per_unit),
+                _money_str(total_cost),
+                purchase_date.isoformat(),
+                status,
+                received_at,
+                clean_note,
+                now,
+                now,
+            ),
+        )
+        purchase_id = int(cursor.lastrowid)
+
+        if receive_now:
+            stock_before = int(product["stock_quantity"])
+            stock_after = stock_before + qty
+            conn.execute(
+                "UPDATE products SET stock_quantity = ?, updated_at = ? WHERE id = ?",
+                (stock_after, now, int(product["id"])),
+            )
+            _insert_movement(
+                conn,
+                product_id=int(product["id"]),
+                product_sku=str(product["sku"]),
+                product_name=str(product["name"]),
+                purchase_id=purchase_id,
+                reason="purchase_received",
+                quantity_change=qty,
+                stock_before=stock_before,
+                stock_after=stock_after,
+                note=_purchase_note("received", purchase_id, clean_ref),
+                created_at=now,
+            )
+
+        conn.commit()
+        return purchase_id
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def update_purchase(
+    conn: sqlite3.Connection,
+    purchase_id: int,
+    *,
+    supplier_id: int,
+    product_id: int,
+    quantity: int,
+    unit_cost: Decimal,
+    extra_cost_per_unit: Decimal,
+    reference_number: str = "",
+    purchase_date: date,
+    note: str = "",
+) -> None:
+    """Update an 'ordered' purchase only; received/reversed purchases cannot be edited."""
+    qty = int(quantity)
+    now = _now_iso()
+    total_cost = _calc_purchase_total(qty, unit_cost, extra_cost_per_unit)
+
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        existing = get_purchase(conn, int(purchase_id))
+        if existing is None:
+            raise PurchaseNotFoundError(f"Purchase {purchase_id} was not found.")
+        if existing["status"] != "ordered":
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} is '{existing['status']}' and cannot be edited."
+            )
+
+        supplier = get_supplier(conn, int(supplier_id))
+        if supplier is None:
+            raise SupplierNotFoundError(f"Supplier {supplier_id} was not found.")
+
+        product = get_product(conn, int(product_id))
+        if product is None:
+            raise ProductNotFoundError(f"Product {product_id} was not found.")
+
+        cursor = conn.execute(
+            """
+            UPDATE purchases
+            SET supplier_id = ?,
+                supplier_name = ?,
+                product_id = ?,
+                product_sku = ?,
+                product_name = ?,
+                reference_number = ?,
+                quantity = ?,
+                unit_cost = ?,
+                extra_cost_per_unit = ?,
+                total_cost = ?,
+                purchase_date = ?,
+                note = ?,
+                updated_at = ?
+            WHERE id = ? AND status = 'ordered'
+            """,
+            (
+                int(supplier["id"]),
+                str(supplier["name"]),
+                int(product["id"]),
+                str(product["sku"]),
+                str(product["name"]),
+                reference_number.strip(),
+                qty,
+                _money_str(unit_cost),
+                _money_str(extra_cost_per_unit),
+                _money_str(total_cost),
+                purchase_date.isoformat(),
+                note.strip(),
+                now,
+                int(purchase_id),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} is no longer in 'ordered' status."
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def delete_purchase(conn: sqlite3.Connection, purchase_id: int) -> dict[str, Any]:
+    """Delete an 'ordered' purchase only (never deletes received/reversed history)."""
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        existing = get_purchase(conn, int(purchase_id))
+        if existing is None:
+            raise PurchaseNotFoundError(f"Purchase {purchase_id} was not found.")
+        if existing["status"] != "ordered":
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} is '{existing['status']}'. "
+                "Received or reversed purchases cannot be deleted; use Reverse instead."
+            )
+        cursor = conn.execute(
+            "DELETE FROM purchases WHERE id = ? AND status = 'ordered'",
+            (int(purchase_id),),
+        )
+        if cursor.rowcount != 1:
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} is no longer in 'ordered' status."
+            )
+        conn.commit()
+        return existing
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def receive_purchase(conn: sqlite3.Connection, purchase_id: int) -> dict[str, Any]:
+    """Atomically and idempotently mark an 'ordered' purchase as received and add stock."""
+    now = _now_iso()
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        existing = get_purchase(conn, int(purchase_id))
+        if existing is None:
+            raise PurchaseNotFoundError(f"Purchase {purchase_id} was not found.")
+
+        cursor = conn.execute(
+            """
+            UPDATE purchases
+            SET status = 'received',
+                received_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status = 'ordered'
+            """,
+            (now, now, int(purchase_id)),
+        )
+        if cursor.rowcount != 1:
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} has already been marked '{existing['status']}'."
+            )
+
+        if existing["product_id"] is None:
+            raise ProductNotFoundError(
+                f"Cannot receive Purchase #{purchase_id}: the product ({existing['product_sku']}) no longer exists."
+            )
+
+        product = get_product(conn, int(existing["product_id"]))
+        if product is None:
+            raise ProductNotFoundError(
+                f"Cannot receive Purchase #{purchase_id}: the product ({existing['product_sku']}) no longer exists."
+            )
+
+        qty = int(existing["quantity"])
+        stock_before = int(product["stock_quantity"])
+        stock_after = stock_before + qty
+
+        conn.execute(
+            "UPDATE products SET stock_quantity = ?, updated_at = ? WHERE id = ?",
+            (stock_after, now, int(product["id"])),
+        )
+        _insert_movement(
+            conn,
+            product_id=int(product["id"]),
+            product_sku=str(product["sku"]),
+            product_name=str(product["name"]),
+            purchase_id=int(purchase_id),
+            reason="purchase_received",
+            quantity_change=qty,
+            stock_before=stock_before,
+            stock_after=stock_after,
+            note=_purchase_note("received", int(purchase_id), str(existing["reference_number"])),
+            created_at=now,
+        )
+        conn.commit()
+        return {**existing, "status": "received", "received_at": now}
+    except Exception:
+        conn.rollback()
+        raise
+
+
+def reverse_purchase(conn: sqlite3.Connection, purchase_id: int) -> dict[str, Any]:
+    """Reverse a received purchase without deleting its history; block if stock insufficient."""
+    now = _now_iso()
+    conn.execute("BEGIN IMMEDIATE;")
+    try:
+        existing = get_purchase(conn, int(purchase_id))
+        if existing is None:
+            raise PurchaseNotFoundError(f"Purchase {purchase_id} was not found.")
+
+        cursor = conn.execute(
+            """
+            UPDATE purchases
+            SET status = 'reversed',
+                reversed_at = ?,
+                updated_at = ?
+            WHERE id = ? AND status = 'received'
+            """,
+            (now, now, int(purchase_id)),
+        )
+        if cursor.rowcount != 1:
+            raise InvalidPurchaseStateError(
+                f"Purchase #{purchase_id} cannot be reversed from status '{existing['status']}'."
+            )
+
+        if existing["product_id"] is None:
+            raise ProductNotFoundError(
+                f"Cannot reverse Purchase #{purchase_id}: the product ({existing['product_sku']}) no longer exists."
+            )
+
+        product = get_product(conn, int(existing["product_id"]))
+        if product is None:
+            raise ProductNotFoundError(
+                f"Cannot reverse Purchase #{purchase_id}: the product ({existing['product_sku']}) no longer exists."
+            )
+
+        qty = int(existing["quantity"])
+        stock_before = int(product["stock_quantity"])
+        dec = conn.execute(
+            """
+            UPDATE products
+            SET stock_quantity = stock_quantity - ?,
+                updated_at = ?
+            WHERE id = ? AND stock_quantity >= ?
+            """,
+            (qty, now, int(product["id"]), qty),
+        )
+        if dec.rowcount != 1:
+            raise InsufficientStockError(
+                available=stock_before,
+                requested=qty,
+                sku=str(product["sku"]),
+            )
+
+        _insert_movement(
+            conn,
+            product_id=int(product["id"]),
+            product_sku=str(product["sku"]),
+            product_name=str(product["name"]),
+            purchase_id=int(purchase_id),
+            reason="purchase_reversed",
+            quantity_change=-qty,
+            stock_before=stock_before,
+            stock_after=stock_before - qty,
+            note=_purchase_note("reversed", int(purchase_id), str(existing["reference_number"])),
+            created_at=now,
+        )
+        conn.commit()
+        return {**existing, "status": "reversed", "reversed_at": now}
+    except Exception:
+        conn.rollback()
+        raise
+
+
 def clear_all_data(conn: sqlite3.Connection) -> None:
-    """Remove all movements, sales, and products (used by explicit demo reset / tests)."""
+    """Remove all movements, purchases, sales, products, and suppliers."""
     with conn:
         conn.execute("DELETE FROM inventory_movements")
+        conn.execute("DELETE FROM purchases")
         conn.execute("DELETE FROM sales")
         conn.execute("DELETE FROM products")
+        conn.execute("DELETE FROM suppliers")

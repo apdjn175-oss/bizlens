@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}Suppliers{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Suppliers</h1>
+    <p class="page-subtitle">Manage distributor and vendor records for purchase orders and receiving history.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('purchases.index') }}">Purchases</a>
+    <a class="btn btn-primary" href="{{ url_for('suppliers.create_view') }}">+ Add Supplier</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2 class="panel-title">Directory ({{ suppliers | length }})</h2>
+    <form class="toolbar" method="get" action="{{ url_for('suppliers.list_view') }}">
+      <input type="search" name="q" value="{{ search }}" placeholder="Search name, contact, email..." aria-label="Search suppliers">
+      <button type="submit" class="btn btn-sm">Search</button>
+      {% if search %}
+        <a class="btn btn-sm" href="{{ url_for('suppliers.list_view') }}">Clear</a>
+      {% endif %}
+    </form>
+  </div>
+
+  {% if suppliers %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Supplier</th>
+            <th>Contact</th>
+            <th>Email / Phone</th>
+            <th class="num">Purchases</th>
+            <th class="num">Pending</th>
+            <th class="num">Received Spend</th>
+            <th class="num">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in suppliers %}
+            <tr>
+              <td>
+                <div><strong>{{ s.name }}</strong></div>
+                {% if s.notes %}
+                  <div class="text-muted">{{ s.notes }}</div>
+                {% endif %}
+              </td>
+              <td>{{ s.contact_name or '—' }}</td>
+              <td>
+                {% if s.email %}<div>{{ s.email }}</div>{% endif %}
+                {% if s.phone %}<div class="mono text-muted">{{ s.phone }}</div>{% endif %}
+                {% if not s.email and not s.phone %}—{% endif %}
+              </td>
+              <td class="num">{{ s.purchase_count }}</td>
+              <td class="num">{{ s.ordered_count }}</td>
+              <td class="num">{{ s.received_spend | money }}</td>
+              <td class="num">
+                <div class="row-actions">
+                  <a class="btn btn-sm" href="{{ url_for('purchases.index', filter_supplier=s.id) }}">Purchases</a>
+                  <a class="btn btn-sm" href="{{ url_for('suppliers.edit_view', supplier_id=s.id) }}">Edit</a>
+                  <form class="inline-form" method="post" action="{{ url_for('suppliers.delete_view', supplier_id=s.id) }}" data-confirm="Delete supplier {{ s.name }}? Past purchase records will keep their supplier name snapshot.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                  </form>
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      {% if search %}
+        <h3>No suppliers match "{{ search }}"</h3>
+        <p>Try a different name, contact, or email.</p>
+        <a class="btn btn-sm" href="{{ url_for('suppliers.list_view') }}">Show All Suppliers</a>
+      {% else %}
+        <h3>No suppliers yet</h3>
+        <p>Add at least one supplier before recording purchase orders and receiving stock.</p>
+        <a class="btn btn-primary" href="{{ url_for('suppliers.create_view') }}">Add First Supplier</a>
+      {% endif %}
+    </div>
+  {% endif %}
+</section>
+{% endblock %}

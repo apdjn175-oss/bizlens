@@ -34,6 +34,12 @@
             <a class="nav-link {% if request.blueprint == 'products' %}active{% endif %}" href="{{ url_for('products.list_view') }}">Products</a>
           </li>
           <li>
+            <a class="nav-link {% if request.blueprint == 'suppliers' %}active{% endif %}" href="{{ url_for('suppliers.list_view') }}">Suppliers</a>
+          </li>
+          <li>
+            <a class="nav-link {% if request.blueprint == 'purchases' %}active{% endif %}" href="{{ url_for('purchases.index') }}">Purchases</a>
+          </li>
+          <li>
             <a class="nav-link {% if request.endpoint in ('sales.index', 'sales.delete_view') %}active{% endif %}" href="{{ url_for('sales.index') }}">Sales</a>
           </li>
           <li>

@@ -20,6 +20,8 @@ REASON_LABELS = {
     "manual_adjustment": "Manual Adjustment",
     "initial_stock": "Initial Stock",
     "csv_import": "CSV Import",
+    "purchase_received": "Purchase Received",
+    "purchase_reversed": "Purchase Reversed",
 }
 VALID_REASONS = set(REASON_LABELS.keys())
 
