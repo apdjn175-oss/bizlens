@@ -503,3 +503,246 @@ def analyze_dead_stock(
         no_sales_tied_up_value=no_sales_total,
         stale_tied_up_value=stale_total,
     )
+
+
+MONTH_NAMES = (
+    "",
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+)
+MAX_GAP_FILL_MONTHS = 36
+
+
+@dataclass(frozen=True)
+class TopProductMetric:
+    """Aggregated sales performance for a single product SKU."""
+
+    sku: str
+    name: str
+    units_sold: int
+    order_count: int
+    revenue: Decimal
+    total_cost: Decimal
+    gross_profit: Decimal
+    margin_pct: Decimal | None
+
+
+@dataclass(frozen=True)
+class MonthlySalesPoint:
+    """Monthly rollup for trend visualization and tabular breakdown."""
+
+    month: str  # YYYY-MM
+    label: str  # e.g. Dec 2026
+    order_count: int
+    units_sold: int
+    revenue: Decimal
+    total_cost: Decimal
+    gross_profit: Decimal
+    margin_pct: Decimal | None
+
+
+@dataclass(frozen=True)
+class SalesDashboardMetrics:
+    """Computed metrics for the Sales Dashboard from recorded sales."""
+
+    total_revenue: Decimal
+    total_cogs: Decimal
+    total_profit: Decimal
+    gross_margin_pct: Decimal | None
+    total_orders: int
+    total_units_sold: int
+    average_order_value: Decimal | None
+    loss_order_count: int
+    top_products: list[TopProductMetric]
+    monthly_trend: list[MonthlySalesPoint]
+
+
+def _month_label(ym: str) -> str:
+    year_str, month_str = ym.split("-")
+    month_idx = int(month_str)
+    if 1 <= month_idx <= 12:
+        return f"{MONTH_NAMES[month_idx]} {year_str}"
+    return ym
+
+
+def _iter_month_keys(start_ym: str, end_ym: str) -> list[str]:
+    sy, sm = int(start_ym[:4]), int(start_ym[5:7])
+    ey, em = int(end_ym[:4]), int(end_ym[5:7])
+    span = (ey - sy) * 12 + (em - sm) + 1
+    if span <= 0 or span > MAX_GAP_FILL_MONTHS:
+        return []
+    keys: list[str] = []
+    y, m = sy, sm
+    for _ in range(span):
+        keys.append(f"{y:04d}-{m:02d}")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return keys
+
+
+def calculate_sales_dashboard(
+    sales: Sequence[Mapping[str, Any]],
+    *,
+    top_n: int = 5,
+) -> SalesDashboardMetrics:
+    """Calculate revenue, profit, orders, top products, and monthly trend from sales rows.
+
+    Every metric is computed in exact ``Decimal`` using the recorded cost snapshot
+    on each sale row.
+    """
+    if not sales:
+        return SalesDashboardMetrics(
+            total_revenue=ZERO,
+            total_cogs=ZERO,
+            total_profit=ZERO,
+            gross_margin_pct=None,
+            total_orders=0,
+            total_units_sold=0,
+            average_order_value=None,
+            loss_order_count=0,
+            top_products=[],
+            monthly_trend=[],
+        )
+
+    total_revenue = ZERO
+    total_cogs = ZERO
+    total_units_sold = 0
+    loss_order_count = 0
+
+    product_buckets: dict[str, dict[str, Any]] = {}
+    month_buckets: dict[str, dict[str, Any]] = {}
+
+    for sale in sales:
+        qty = int(sale["quantity"])
+        metrics = calculate_sale_metrics(
+            quantity=qty,
+            actual_selling_price=to_decimal(sale["actual_selling_price"]),
+            unit_purchase_cost=to_decimal(sale["unit_purchase_cost"]),
+            unit_extra_cost=to_decimal(sale["unit_extra_cost"]),
+        )
+        total_revenue += metrics.revenue
+        total_cogs += metrics.total_cost
+        total_units_sold += qty
+        if metrics.is_loss_making:
+            loss_order_count += 1
+
+        sku = str(sale["product_sku"]).strip().upper()
+        name = str(sale["product_name"]).strip()
+        p_bucket = product_buckets.get(sku)
+        if p_bucket is None:
+            product_buckets[sku] = {
+                "sku": sku,
+                "name": name,
+                "units_sold": qty,
+                "order_count": 1,
+                "revenue": metrics.revenue,
+                "total_cost": metrics.total_cost,
+            }
+        else:
+            p_bucket["units_sold"] += qty
+            p_bucket["order_count"] += 1
+            p_bucket["revenue"] += metrics.revenue
+            p_bucket["total_cost"] += metrics.total_cost
+
+        sale_date_str = str(sale["sale_date"]).strip()
+        ym = sale_date_str[:7]
+        m_bucket = month_buckets.get(ym)
+        if m_bucket is None:
+            month_buckets[ym] = {
+                "order_count": 1,
+                "units_sold": qty,
+                "revenue": metrics.revenue,
+                "total_cost": metrics.total_cost,
+            }
+        else:
+            m_bucket["order_count"] += 1
+            m_bucket["units_sold"] += qty
+            m_bucket["revenue"] += metrics.revenue
+            m_bucket["total_cost"] += metrics.total_cost
+
+    total_revenue = round_money(total_revenue)
+    total_cogs = round_money(total_cogs)
+    total_profit = round_money(total_revenue - total_cogs)
+    total_orders = len(sales)
+    avg_order_value = round_money(total_revenue / total_orders) if total_orders > 0 else None
+
+    top_products: list[TopProductMetric] = []
+    for p_data in product_buckets.values():
+        p_rev = round_money(p_data["revenue"])
+        p_cost = round_money(p_data["total_cost"])
+        p_profit = round_money(p_rev - p_cost)
+        top_products.append(
+            TopProductMetric(
+                sku=p_data["sku"],
+                name=p_data["name"],
+                units_sold=int(p_data["units_sold"]),
+                order_count=int(p_data["order_count"]),
+                revenue=p_rev,
+                total_cost=p_cost,
+                gross_profit=p_profit,
+                margin_pct=calculate_margin_pct(p_rev, p_profit),
+            )
+        )
+    top_products.sort(key=lambda item: (-item.revenue, -item.units_sold, item.sku))
+    top_products = top_products[: max(0, top_n)]
+
+    sorted_months = sorted(month_buckets.keys())
+    filled_months = _iter_month_keys(sorted_months[0], sorted_months[-1]) or sorted_months
+
+    monthly_trend: list[MonthlySalesPoint] = []
+    for ym in filled_months:
+        m_data = month_buckets.get(ym)
+        if m_data is None:
+            monthly_trend.append(
+                MonthlySalesPoint(
+                    month=ym,
+                    label=_month_label(ym),
+                    order_count=0,
+                    units_sold=0,
+                    revenue=ZERO,
+                    total_cost=ZERO,
+                    gross_profit=ZERO,
+                    margin_pct=None,
+                )
+            )
+        else:
+            m_rev = round_money(m_data["revenue"])
+            m_cost = round_money(m_data["total_cost"])
+            m_profit = round_money(m_rev - m_cost)
+            monthly_trend.append(
+                MonthlySalesPoint(
+                    month=ym,
+                    label=_month_label(ym),
+                    order_count=int(m_data["order_count"]),
+                    units_sold=int(m_data["units_sold"]),
+                    revenue=m_rev,
+                    total_cost=m_cost,
+                    gross_profit=m_profit,
+                    margin_pct=calculate_margin_pct(m_rev, m_profit),
+                )
+            )
+
+    return SalesDashboardMetrics(
+        total_revenue=total_revenue,
+        total_cogs=total_cogs,
+        total_profit=total_profit,
+        gross_margin_pct=calculate_margin_pct(total_revenue, total_profit),
+        total_orders=total_orders,
+        total_units_sold=total_units_sold,
+        average_order_value=avg_order_value,
+        loss_order_count=loss_order_count,
+        top_products=top_products,
+        monthly_trend=monthly_trend,
+    )

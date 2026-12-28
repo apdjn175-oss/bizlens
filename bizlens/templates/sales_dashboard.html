@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+{% block title %}Sales Dashboard{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Sales Dashboard</h1>
+    <p class="page-subtitle">Revenue, profit, orders, top-selling products, and monthly sales trends from recorded sales.</p>
+  </div>
+  <div class="header-actions">
+    <a class="btn" href="{{ url_for('sales.index') }}">Sales History</a>
+    <a class="btn btn-primary" href="{{ url_for('sales.index') }}">+ Record Sale</a>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-body">
+    <form class="filter-bar" method="get" action="{{ url_for('sales.dashboard_view') }}">
+      <div class="field">
+        <label for="start">Start Date</label>
+        <input id="start" name="start" type="date" value="{{ start_input }}">
+      </div>
+      <div class="field">
+        <label for="end">End Date</label>
+        <input id="end" name="end" type="date" value="{{ end_input }}">
+      </div>
+      <div class="filter-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Apply Filter</button>
+        {% if has_active_filter %}
+          <a class="btn btn-sm" href="{{ url_for('sales.dashboard_view') }}">Clear</a>
+        {% endif %}
+      </div>
+    </form>
+
+    <div class="preset-links" aria-label="Quick date range presets">
+      <a class="tab-link {% if not has_active_filter %}active{% endif %}" href="{{ url_for('sales.dashboard_view') }}">All Time</a>
+      <a class="tab-link {% if start_input == presets.last_30_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('sales.dashboard_view', start=presets.last_30_start, end=presets.today) }}">Last 30 Days</a>
+      <a class="tab-link {% if start_input == presets.last_90_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('sales.dashboard_view', start=presets.last_90_start, end=presets.today) }}">Last 90 Days</a>
+      <a class="tab-link {% if start_input == presets.year_start and end_input == presets.today %}active{% endif %}" href="{{ url_for('sales.dashboard_view', start=presets.year_start, end=presets.today) }}">This Year</a>
+    </div>
+
+    {% if filter_errors %}
+      <div class="banner banner-error">
+        <strong>Invalid date filter:</strong>
+        <ul class="compact-list">
+          {% for err in filter_errors %}
+            <li>{{ err }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+  </div>
+</section>
+
+{% if not filter_errors and not has_any_sales %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No sales recorded yet</h3>
+      <p>Record your first sale to see revenue, gross profit, order volume, top-selling products, and monthly trends calculated from real records.</p>
+      <a class="btn btn-primary" href="{{ url_for('sales.index') }}">Record First Sale</a>
+    </div>
+  </div>
+{% elif not filter_errors and metrics.total_orders == 0 %}
+  <div class="panel">
+    <div class="empty-state">
+      <h3>No sales match this date range</h3>
+      <p>
+        {% if start_input and end_input %}
+          No sales were recorded between <strong>{{ start_input }}</strong> and <strong>{{ end_input }}</strong>.
+        {% elif start_input %}
+          No sales were recorded on or after <strong>{{ start_input }}</strong>.
+        {% elif end_input %}
+          No sales were recorded on or before <strong>{{ end_input }}</strong>.
+        {% endif %}
+      </p>
+      <a class="btn btn-sm" href="{{ url_for('sales.dashboard_view') }}">Show All Time</a>
+    </div>
+  </div>
+{% elif not filter_errors %}
+  <section class="kpi-grid" aria-label="Sales dashboard KPIs">
+    <div class="kpi-card">
+      <div class="kpi-label">Total Revenue</div>
+      <div class="kpi-value">{{ metrics.total_revenue | money }}</div>
+      <div class="kpi-meta">Avg order: {{ metrics.average_order_value | money }}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Total Profit</div>
+      <div class="kpi-value {% if metrics.total_profit < 0 %}negative{% elif metrics.total_profit > 0 %}positive{% endif %}">
+        {{ metrics.total_profit | money }}
+      </div>
+      <div class="kpi-meta">COGS: {{ metrics.total_cogs | money }}{% if metrics.loss_order_count > 0 %} &middot; <span class="text-danger">{{ metrics.loss_order_count }} loss order(s)</span>{% endif %}</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Total Orders</div>
+      <div class="kpi-value">{{ metrics.total_orders }}</div>
+      <div class="kpi-meta">{{ metrics.total_units_sold }} unit(s) sold</div>
+    </div>
+
+    <div class="kpi-card">
+      <div class="kpi-label">Profit Margin</div>
+      <div class="kpi-value {% if metrics.gross_margin_pct is not none and metrics.gross_margin_pct < 0 %}negative{% endif %}">
+        {{ metrics.gross_margin_pct | pct }}
+      </div>
+      <div class="kpi-meta">Gross profit &divide; revenue</div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Monthly Sales Trend</h2>
+      <div class="chart-legend" aria-hidden="true">
+        <span class="legend-item"><span class="legend-swatch swatch-revenue"></span>Revenue</span>
+        <span class="legend-item"><span class="legend-swatch swatch-profit"></span>Profit</span>
+        <span class="legend-item"><span class="legend-swatch swatch-loss"></span>Loss</span>
+      </div>
+    </div>
+    <div class="panel-body">
+      {% if chart %}
+        <div class="chart-wrap">
+          <svg class="trend-chart" viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Monthly sales revenue and profit bar chart">
+            <title>Monthly Sales Revenue and Gross Profit Trend</title>
+            {% for line in chart.gridlines %}
+              <line class="{% if line.is_zero %}chart-zero{% else %}chart-grid{% endif %}" x1="{{ chart.plot_left }}" y1="{{ line.y }}" x2="{{ chart.plot_right }}" y2="{{ line.y }}"></line>
+              <text class="chart-axis-text" x="{{ chart.plot_left - 8 }}" y="{{ line.y + 4 }}" text-anchor="end">{{ line.label }}</text>
+            {% endfor %}
+
+            {% for bar in chart.bars %}
+              <rect class="{{ bar.css_class }}" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="2">
+                <title>{{ bar.tooltip }}</title>
+              </rect>
+            {% endfor %}
+
+            {% for lbl in chart.x_labels %}
+              <text class="chart-axis-text" x="{{ lbl.x }}" y="{{ lbl.y }}" text-anchor="middle">{{ lbl.text }}</text>
+            {% endfor %}
+          </svg>
+        </div>
+      {% endif %}
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Month</th>
+            <th class="num">Orders</th>
+            <th class="num">Units</th>
+            <th class="num">Revenue</th>
+            <th class="num">COGS</th>
+            <th class="num">Profit</th>
+            <th class="num">Margin</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for pt in metrics.monthly_trend %}
+            <tr>
+              <td class="mono">{{ pt.label }}</td>
+              <td class="num">{{ pt.order_count }}</td>
+              <td class="num">{{ pt.units_sold }}</td>
+              <td class="num">{{ pt.revenue | money }}</td>
+              <td class="num">{{ pt.total_cost | money }}</td>
+              <td class="num {% if pt.gross_profit < 0 %}text-danger{% elif pt.gross_profit > 0 %}text-success{% endif %}">
+                {{ pt.gross_profit | money }}
+              </td>
+              <td class="num">{{ pt.margin_pct | pct }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-header">
+      <h2 class="panel-title">Top 5 Selling Products</h2>
+      <span class="badge badge-neutral">Ranked by revenue</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Product</th>
+            <th class="num">Orders</th>
+            <th class="num">Units Sold</th>
+            <th class="num">Revenue</th>
+            <th class="num">Profit</th>
+            <th class="num">Margin</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for prod in metrics.top_products %}
+            <tr>
+              <td class="mono">{{ loop.index }}</td>
+              <td>
+                <div>{{ prod.name }}</div>
+                <div class="mono text-muted">{{ prod.sku }}</div>
+              </td>
+              <td class="num">{{ prod.order_count }}</td>
+              <td class="num">{{ prod.units_sold }}</td>
+              <td class="num">{{ prod.revenue | money }}</td>
+              <td class="num {% if prod.gross_profit < 0 %}text-danger{% elif prod.gross_profit > 0 %}text-success{% endif %}">
+                {{ prod.gross_profit | money }}
+              </td>
+              <td class="num">{{ prod.margin_pct | pct }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endif %}
+{% endblock %}

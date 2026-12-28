@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, current_app, flash, redirect, render_template, request, url_for
 
 from bizlens import get_db
-from bizlens.calculations import calculate_sale_metrics, to_decimal
+from bizlens.calculations import (
+    calculate_sale_metrics,
+    calculate_sales_dashboard,
+    to_decimal,
+)
+from bizlens.charts import build_monthly_chart
 from bizlens.db import (
     InsufficientStockError,
     ProductNotFoundError,
@@ -17,7 +22,7 @@ from bizlens.db import (
     list_sales,
     record_sale,
 )
-from bizlens.validators import validate_sale_form
+from bizlens.validators import validate_date, validate_sale_form
 
 bp = Blueprint("sales", __name__, url_prefix="/sales")
 
@@ -105,3 +110,61 @@ def delete_view(sale_id: int):
                 "success",
             )
     return redirect(url_for("sales.index"))
+
+
+@bp.route("/dashboard")
+def dashboard_view():
+    """Sales Dashboard with date filters, KPIs, top 5 products, and monthly trend chart."""
+    today = date.today()
+    raw_start = request.args.get("start", "").strip()
+    raw_end = request.args.get("end", "").strip()
+
+    filter_errors: list[str] = []
+    start_date: date | None = None
+    end_date: date | None = None
+
+    if raw_start:
+        start_date, err = validate_date(raw_start, "Start date", allow_future=True, today=today)
+        if err:
+            filter_errors.append(err)
+
+    if raw_end:
+        end_date, err = validate_date(raw_end, "End date", allow_future=True, today=today)
+        if err:
+            filter_errors.append(err)
+
+    if not filter_errors and start_date and end_date and start_date > end_date:
+        filter_errors.append("Start date cannot be after end date.")
+
+    conn = get_db()
+    has_any_sales = bool(list_sales(conn, limit=1))
+
+    if filter_errors:
+        filtered_sales = []
+    else:
+        filtered_sales = list_sales(conn, start_date=start_date, end_date=end_date)
+
+    metrics = calculate_sales_dashboard(filtered_sales, top_n=5)
+    currency_symbol = current_app.config.get("CURRENCY_SYMBOL", "$")
+    chart = build_monthly_chart(metrics.monthly_trend, currency_symbol=currency_symbol)
+
+    presets = {
+        "last_30_start": (today - timedelta(days=29)).isoformat(),
+        "last_90_start": (today - timedelta(days=89)).isoformat(),
+        "year_start": date(today.year, 1, 1).isoformat(),
+        "today": today.isoformat(),
+    }
+
+    has_active_filter = bool(raw_start or raw_end)
+
+    return render_template(
+        "sales_dashboard.html",
+        metrics=metrics,
+        chart=chart,
+        start_input=raw_start,
+        end_input=raw_end,
+        filter_errors=filter_errors,
+        has_active_filter=has_active_filter,
+        has_any_sales=has_any_sales,
+        presets=presets,
+    )

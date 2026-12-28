@@ -339,30 +339,34 @@ def list_sales(
     conn: sqlite3.Connection,
     *,
     limit: int | None = None,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> list[dict[str, Any]]:
-    """List sales ordered by most recent sale date and ID."""
+    """List sales ordered by most recent sale date and ID, with optional date bounds."""
+    clauses: list[str] = []
+    params: list[Any] = []
+
+    if start_date is not None:
+        clauses.append("sale_date >= ?")
+        params.append(start_date.isoformat())
+    if end_date is not None:
+        clauses.append("sale_date <= ?")
+        params.append(end_date.isoformat())
+
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"""
+        SELECT id, product_id, product_sku, product_name, quantity,
+               actual_selling_price, unit_purchase_cost, unit_extra_cost,
+               sale_date, created_at
+        FROM sales
+        {where_sql}
+        ORDER BY sale_date DESC, id DESC
+    """
     if limit is not None:
-        rows = conn.execute(
-            """
-            SELECT id, product_id, product_sku, product_name, quantity,
-                   actual_selling_price, unit_purchase_cost, unit_extra_cost,
-                   sale_date, created_at
-            FROM sales
-            ORDER BY sale_date DESC, id DESC
-            LIMIT ?
-            """,
-            (int(limit),),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            """
-            SELECT id, product_id, product_sku, product_name, quantity,
-                   actual_selling_price, unit_purchase_cost, unit_extra_cost,
-                   sale_date, created_at
-            FROM sales
-            ORDER BY sale_date DESC, id DESC
-            """
-        ).fetchall()
+        sql += " LIMIT ?"
+        params.append(int(limit))
+
+    rows = conn.execute(sql, tuple(params)).fetchall()
     return [dict(r) for r in rows]
 
 

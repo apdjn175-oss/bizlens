@@ -28,10 +28,13 @@
             <a class="nav-link {% if request.endpoint == 'dashboard.index' %}active{% endif %}" href="{{ url_for('dashboard.index') }}">Dashboard</a>
           </li>
           <li>
+            <a class="nav-link {% if request.endpoint == 'sales.dashboard_view' %}active{% endif %}" href="{{ url_for('sales.dashboard_view') }}">Sales Dashboard</a>
+          </li>
+          <li>
             <a class="nav-link {% if request.blueprint == 'products' %}active{% endif %}" href="{{ url_for('products.list_view') }}">Products</a>
           </li>
           <li>
-            <a class="nav-link {% if request.blueprint == 'sales' %}active{% endif %}" href="{{ url_for('sales.index') }}">Sales</a>
+            <a class="nav-link {% if request.endpoint in ('sales.index', 'sales.delete_view') %}active{% endif %}" href="{{ url_for('sales.index') }}">Sales</a>
           </li>
           <li>
             <a class="nav-link {% if request.blueprint == 'simulator' %}active{% endif %}" href="{{ url_for('simulator.index') }}">Discount Simulator</a>

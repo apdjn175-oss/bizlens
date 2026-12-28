@@ -780,6 +780,109 @@ tbody tr:hover {
   font-size: 12px;
 }
 
+/* Sales Dashboard Filters & SVG Trend Chart */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.filter-bar .field {
+  min-width: 170px;
+}
+
+.filter-actions {
+  display: flex;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.preset-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.filter-bar + .preset-links + .banner {
+  margin-top: 12px;
+}
+
+.chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.trend-chart {
+  display: block;
+  width: 100%;
+  min-width: 540px;
+  height: auto;
+}
+
+.chart-grid {
+  stroke: #e2e8f0;
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.chart-zero {
+  stroke: #64748b;
+  stroke-width: 1.2;
+}
+
+.chart-axis-text {
+  fill: #5b6777;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-bar-revenue {
+  fill: #0f766e;
+}
+
+.chart-bar-profit {
+  fill: #16a34a;
+}
+
+.chart-bar-loss {
+  fill: #dc2626;
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.swatch-revenue {
+  background: #0f766e;
+}
+
+.swatch-profit {
+  background: #16a34a;
+}
+
+.swatch-loss {
+  background: #dc2626;
+}
+
 /* Error Card */
 .error-card {
   max-width: 560px;
