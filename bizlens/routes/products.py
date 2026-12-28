@@ -44,6 +44,7 @@ from bizlens.csv_io import (
 from bizlens.db import (
     DuplicateSKUError,
     ProductNotFoundError,
+    StaleStockError,
     create_product,
     create_products_bulk,
     delete_product,
@@ -53,7 +54,14 @@ from bizlens.db import (
     list_products,
     update_product,
 )
-from bizlens.validators import validate_note, validate_product_form
+from bizlens.validators import (
+    ADJUSTMENT_REASONS,
+    format_adjustment_note,
+    validate_adjustment_reason,
+    validate_integer,
+    validate_note,
+    validate_product_form,
+)
 
 bp = Blueprint("products", __name__, url_prefix="/products")
 
@@ -237,17 +245,23 @@ def edit_view(product_id: int):
         flash("Product not found.", "error")
         return redirect(url_for("products.list_view"))
 
+    current_stock = int(product["stock_quantity"])
+    expected_stock = current_stock
     errors: dict[str, str] = {}
+    stale_error: str | None = None
+    http_status = 200
+
     form_data = {
         "sku": str(product["sku"]),
         "name": str(product["name"]),
         "purchase_cost": str(product["purchase_cost"]),
         "selling_price": str(product["selling_price"]),
         "extra_cost_per_unit": str(product["extra_cost_per_unit"]),
-        "stock_quantity": str(product["stock_quantity"]),
+        "stock_quantity": str(current_stock),
         "reorder_level": (
             "" if product.get("reorder_level") is None else str(product["reorder_level"])
         ),
+        "adjustment_reason": "",
         "adjustment_note": "",
     }
 
@@ -258,30 +272,70 @@ def edit_view(product_id: int):
         if note_err:
             errors["adjustment_note"] = note_err
 
-        if result.is_valid and not note_err:
-            try:
-                update_product(conn, product_id, **result.data, adjustment_note=adj_note)
-            except DuplicateSKUError as exc:
-                errors["sku"] = str(exc)
-            except ProductNotFoundError:
-                flash("Product no longer exists.", "error")
-                return redirect(url_for("products.list_view"))
-            else:
-                flash(
-                    f"Updated {result.data['name']} ({result.data['sku']}). "
-                    "Historical sales keep their original cost snapshot.",
-                    "success",
-                )
-                return redirect(url_for("products.list_view"))
+        raw_expected = request.form.get("expected_stock", "").strip()
+        expected_val, exp_err = validate_integer(
+            raw_expected, "Expected stock", min_value=0, max_value=1_000_000
+        )
+        if exp_err or expected_val is None:
+            stale_error = (
+                "Missing or invalid expected stock snapshot. "
+                "Please reload the page and review the current stock before saving."
+            )
+            http_status = 409
         else:
-            errors = {**result.errors, **errors}
+            expected_stock = expected_val
+            stock_changed = (
+                "stock_quantity" in result.data
+                and int(result.data["stock_quantity"]) != expected_stock
+            )
+            adj_reason, reason_err = validate_adjustment_reason(
+                request.form.get("adjustment_reason"),
+                required=stock_changed,
+            )
+            if reason_err:
+                errors["adjustment_reason"] = reason_err
 
-    return render_template(
-        "product_form.html",
-        mode="edit",
-        form_data=form_data,
-        errors=errors,
-        product_id=product_id,
+            if result.is_valid and not note_err and not reason_err:
+                combined_note = format_adjustment_note(adj_reason, adj_note) if stock_changed else ""
+                try:
+                    update_product(
+                        conn,
+                        product_id,
+                        **result.data,
+                        adjustment_note=combined_note,
+                        expected_stock=expected_stock,
+                    )
+                except DuplicateSKUError as exc:
+                    errors["sku"] = str(exc)
+                except StaleStockError as exc:
+                    stale_error = str(exc)
+                    http_status = 409
+                except ProductNotFoundError:
+                    flash("Product no longer exists.", "error")
+                    return redirect(url_for("products.list_view"))
+                else:
+                    flash(
+                        f"Updated {result.data['name']} ({result.data['sku']}). "
+                        "Historical sales keep their original cost snapshot.",
+                        "success",
+                    )
+                    return redirect(url_for("products.list_view"))
+            else:
+                errors = {**result.errors, **errors}
+
+    return (
+        render_template(
+            "product_form.html",
+            mode="edit",
+            form_data=form_data,
+            errors=errors,
+            product_id=product_id,
+            current_stock=current_stock,
+            expected_stock=expected_stock,
+            adjustment_reasons=ADJUSTMENT_REASONS,
+            stale_error=stale_error,
+        ),
+        http_status,
     )
 
 

@@ -58,6 +58,20 @@ class InsufficientStockError(BizLensDBError):
         )
 
 
+class StaleStockError(BizLensDBError):
+    """Raised when a product's stock changed between opening and submitting an edit."""
+
+    def __init__(self, expected: int, current: int, sku: str) -> None:
+        self.expected = expected
+        self.current = current
+        self.sku = sku
+        super().__init__(
+            f"Stock for {sku} changed since you opened this form "
+            f"(expected {expected}, current system stock is {current}). "
+            "Please reload and review before saving."
+        )
+
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -637,8 +651,14 @@ def update_product(
     stock_quantity: int,
     reorder_level: int | None = None,
     adjustment_note: str = "",
+    expected_stock: int | None = None,
 ) -> None:
-    """Update an existing product and atomically log stock change if quantity changed."""
+    """Update an existing product and atomically log stock change if quantity changed.
+
+    When ``expected_stock`` is provided, verifies that the current database stock
+    still matches ``expected_stock`` inside the transaction so concurrent sales
+    cannot be silently overwritten.
+    """
     norm_sku = sku.strip().upper()
     norm_name = name.strip()
     new_stock = int(stock_quantity)
@@ -651,6 +671,12 @@ def update_product(
             raise ProductNotFoundError(f"Product {product_id} was not found.")
 
         old_stock = int(existing["stock_quantity"])
+        if expected_stock is not None and old_stock != int(expected_stock):
+            raise StaleStockError(
+                expected=int(expected_stock),
+                current=old_stock,
+                sku=str(existing["sku"]),
+            )
         conn.execute(
             """
             UPDATE products

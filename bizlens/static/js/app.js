@@ -81,4 +81,46 @@ document.addEventListener("DOMContentLoaded", function () {
       }
     });
   }
+
+  // Edit product form: live variance preview vs. expected system stock
+  const stockInput = document.querySelector("[data-expected-stock]");
+  const varianceBadge = document.querySelector("[data-variance-preview]");
+  const reasonSelect = document.querySelector("[data-adjustment-reason]");
+  if (stockInput && varianceBadge) {
+    const baseline = Number.parseInt(stockInput.getAttribute("data-expected-stock") || "0", 10);
+
+    function updateVariance() {
+      const raw = stockInput.value.trim();
+      if (!/^\d+$/.test(raw)) {
+        varianceBadge.className = "badge badge-warning";
+        varianceBadge.textContent = "Enter a whole number";
+        return;
+      }
+      const nextVal = Number.parseInt(raw, 10);
+      const diff = nextVal - baseline;
+      if (diff === 0) {
+        varianceBadge.className = "badge badge-neutral";
+        varianceBadge.textContent = "No change (0)";
+        if (reasonSelect) {
+          reasonSelect.removeAttribute("required");
+        }
+      } else if (diff > 0) {
+        varianceBadge.className = "badge badge-success";
+        varianceBadge.textContent = "Variance: +" + String(diff) + " (" + String(baseline) + " \u2192 " + String(nextVal) + ")";
+        if (reasonSelect) {
+          reasonSelect.setAttribute("required", "required");
+        }
+      } else {
+        varianceBadge.className = "badge badge-danger";
+        varianceBadge.textContent = "Variance: " + String(diff) + " (" + String(baseline) + " \u2192 " + String(nextVal) + ")";
+        if (reasonSelect) {
+          reasonSelect.setAttribute("required", "required");
+        }
+      }
+    }
+
+    stockInput.addEventListener("input", updateVariance);
+    stockInput.addEventListener("change", updateVariance);
+    updateVariance();
+  }
 });

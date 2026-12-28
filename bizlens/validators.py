@@ -342,12 +342,43 @@ def validate_dead_stock_days(raw: Any, default: int = 90) -> tuple[int, str | No
     return value, None
 
 
+ADJUSTMENT_REASONS = (
+    "Stock count",
+    "Damaged / Expired",
+    "Shrinkage / Loss",
+    "Found / Surplus",
+    "Supplier correction",
+    "Other",
+)
+
+
 def validate_note(raw: Any, field_label: str = "Adjustment note") -> tuple[str, str | None]:
     """Validate an optional short movement note."""
     text = _clean_text(raw)
     if len(text) > MAX_NOTE_LENGTH:
         return "", f"{field_label} cannot exceed {MAX_NOTE_LENGTH} characters."
     return text, None
+
+
+def validate_adjustment_reason(raw: Any, *, required: bool) -> tuple[str, str | None]:
+    """Validate a structured stock adjustment reason."""
+    text = _clean_text(raw)
+    if not text:
+        if required:
+            return "", "Please select an adjustment reason when changing stock quantity."
+        return "", None
+    if text not in ADJUSTMENT_REASONS:
+        return "", "Please select a valid adjustment reason."
+    return text, None
+
+
+def format_adjustment_note(reason: str, note: str) -> str:
+    """Combine selected reason and optional free-text note for movement history."""
+    clean_reason = reason.strip()
+    clean_note = note.strip()
+    if clean_reason and clean_note:
+        return f"{clean_reason}: {clean_note}"
+    return clean_reason or clean_note
 
 
 def validate_reorder_threshold(raw: Any, default: int = 5) -> tuple[int, str | None]:

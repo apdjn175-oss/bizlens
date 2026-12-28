@@ -14,8 +14,19 @@
 
 <section class="panel">
   <div class="panel-body">
+    {% if stale_error %}
+      <div class="banner banner-danger">
+        <strong>Stale stock conflict:</strong> {{ stale_error }}
+        <a href="{{ url_for('products.edit_view', product_id=product_id) }}">Reload and review</a>
+      </div>
+      <br>
+    {% endif %}
+
     <form class="form-stack" method="post" novalidate>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if mode == 'edit' %}
+        <input type="hidden" name="expected_stock" value="{{ expected_stock }}">
+      {% endif %}
 
       <div class="form-grid-2">
         <div class="field">
@@ -58,8 +69,15 @@
 
         <div class="field">
           <label for="stock_quantity">Stock Quantity *</label>
-          <input id="stock_quantity" name="stock_quantity" type="number" min="0" step="1" required value="{{ form_data.stock_quantity }}" class="{% if errors.stock_quantity %}has-error{% endif %}">
-          <span class="field-hint">Whole units currently available on hand.</span>
+          <input id="stock_quantity" name="stock_quantity" type="number" min="0" step="1" required value="{{ form_data.stock_quantity }}" class="{% if errors.stock_quantity %}has-error{% endif %}"{% if mode == 'edit' %} data-system-stock="{{ current_stock }}" data-expected-stock="{{ expected_stock }}"{% endif %}>
+          {% if mode == 'edit' %}
+            <div class="stock-meta-row">
+              <span class="field-hint">Current system stock: <strong>{{ current_stock }}</strong> unit(s)</span>
+              <span class="badge badge-neutral" data-variance-preview>No change (0)</span>
+            </div>
+          {% else %}
+            <span class="field-hint">Whole units currently available on hand.</span>
+          {% endif %}
           {% if errors.stock_quantity %}<span class="field-error">{{ errors.stock_quantity }}</span>{% endif %}
         </div>
       </div>
@@ -74,13 +92,27 @@
 
         {% if mode == 'edit' %}
           <div class="field">
-            <label for="adjustment_note">Adjustment Note (Optional)</label>
-            <input id="adjustment_note" name="adjustment_note" type="text" maxlength="200" value="{{ form_data.adjustment_note }}" class="{% if errors.adjustment_note %}has-error{% endif %}" placeholder="e.g. Supplier delivery, damaged goods, cycle count">
-            <span class="field-hint">Saved in Inventory Movement History only if Stock Quantity changes.</span>
-            {% if errors.adjustment_note %}<span class="field-error">{{ errors.adjustment_note }}</span>{% endif %}
+            <label for="adjustment_reason">Adjustment Reason (required if stock changes)</label>
+            <select id="adjustment_reason" name="adjustment_reason" class="{% if errors.adjustment_reason %}has-error{% endif %}" data-adjustment-reason>
+              <option value="">Select reason when changing stock...</option>
+              {% for r in adjustment_reasons %}
+                <option value="{{ r }}" {% if form_data.adjustment_reason == r %}selected{% endif %}>{{ r }}</option>
+              {% endfor %}
+            </select>
+            <span class="field-hint">Saved together with your optional note in Inventory Movement History.</span>
+            {% if errors.adjustment_reason %}<span class="field-error">{{ errors.adjustment_reason }}</span>{% endif %}
           </div>
         {% endif %}
       </div>
+
+      {% if mode == 'edit' %}
+        <div class="field">
+          <label for="adjustment_note">Adjustment Note (Optional)</label>
+          <input id="adjustment_note" name="adjustment_note" type="text" maxlength="200" value="{{ form_data.adjustment_note }}" class="{% if errors.adjustment_note %}has-error{% endif %}" placeholder="e.g. Damaged box on shelf B, counted by hand">
+          <span class="field-hint">Only recorded when Stock Quantity changes.</span>
+          {% if errors.adjustment_note %}<span class="field-error">{{ errors.adjustment_note }}</span>{% endif %}
+        </div>
+      {% endif %}
 
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">{% if mode == 'edit' %}Save Changes{% else %}Create Product{% endif %}</button>

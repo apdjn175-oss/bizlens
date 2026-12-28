@@ -379,7 +379,9 @@ def test_movements_route_empty_filters_pagination_xss_and_csp(app, client) -> No
             "selling_price": "9.00",
             "extra_cost_per_unit": "0.00",
             "stock_quantity": "105",
+            "expected_stock": "100",
             "reorder_level": "",
+            "adjustment_reason": "Stock count",
             "adjustment_note": xss_note,
         },
     )

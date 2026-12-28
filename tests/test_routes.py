@@ -157,6 +157,8 @@ def test_product_crud_validation_and_duplicate_sku(client) -> None:
             "selling_price": "20.00",
             "extra_cost_per_unit": "1.00",
             "stock_quantity": "12",
+            "expected_stock": "10",
+            "adjustment_reason": "Stock count",
         },
         follow_redirects=True,
     )
